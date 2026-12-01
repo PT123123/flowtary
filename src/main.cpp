@@ -3527,13 +3527,18 @@ static void PrependLearnedRows(const std::wstring& term) {
         }
         Row r;
         r.kind = c.isDir ? Row::Folder : Row::File;
-        // 标题=别名/学习词（用户认的是这个词），副标题=原文件名+来源，两者都不丢
-        r.title = c.term.empty() ? c.path : c.term;
+        // 标题=文件全名（显示认全名，学习词只是内部映射），副标题=来源位置
         size_t s = c.path.find_last_of(L"\\/");
         std::wstring leaf = (s == std::wstring::npos) ? c.path : c.path.substr(s + 1);
         if (!c.isDir && EndsWithI(leaf, L".lnk")) leaf.resize(leaf.size() - 4);  // 程序快捷方式显示应用名
+        r.title = leaf.empty() ? c.path : leaf;
         const std::wstring loc = ShortLocationLabel(c.path);
-        r.sub = loc.empty() ? leaf : (leaf.empty() ? loc : leaf + L" · " + loc);
+        // 学习词/别名与文件名不同时，副标题里带一笔，让人知道这条为什么被顶上来
+        bool termDiffers = !c.term.empty() && _wcsicmp(c.term.c_str(), leaf.c_str()) != 0;
+        std::wstring subParts;
+        if (!loc.empty()) subParts = loc;
+        if (termDiffers) subParts = subParts.empty() ? c.term : subParts + L" · " + c.term;
+        r.sub = subParts;
         r.action = c.path;
         // 插在「一键组」行之后（显式关键字命中的组动作保持最高位）
         size_t pos = 0;
