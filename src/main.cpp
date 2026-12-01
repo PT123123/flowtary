@@ -260,6 +260,7 @@ struct App {
     HHOOK hWakeHook = nullptr;     // 低级键盘钩子：让首选唤起组合优先于其他程序的 RegisterHotKey
     bool hotkeyRegistered = false; // 唤起热键是否已成功 RegisterHotKey（失败由重试定时器回收）
     int wakeIndex = -1;            // 当前注册的唤起组合下标（-1=未注册；0=首选 Alt+Space）
+    ULONGLONG lastWakeMs = 0;      // 最近一次唤起的时间（用于识别「刚唤出又收到热键」）
 
     NOTIFYICONDATAW nid{};     // 托盘图标
     HICON hTrayIcon = nullptr;
@@ -1243,6 +1244,7 @@ static bool LaunchSlintEngine() {
 
 static void Show() {
     AppendTrace("SHOW(wake)");
+    g.lastWakeMs = GetTickCount64();
     g.text.clear();
     g.items.clear();
     g.sel = 0;
@@ -4280,8 +4282,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     AppendTrace("HOTKEY swallowed: launcher focused while hotkey fired");
                     return 0;
                 }
-                AppendTrace(IsWindowVisible(hwnd) ? "HOTKEY toggle -> hide" : "HOTKEY toggle -> show");
-                if (LauncherVisible()) Hide();
+                const bool visible = LauncherVisible();
+                // 刚唤出不到 1 秒又收到热键：多半是用户以为没唤出来、紧接着又按了一次
+                // （系统有时会把同一次按下派发两遍：钩子兜底 + RegisterHotKey）。
+                // 这时若按「切换」把窗口收掉，用户看到的就是「按了两次反而没了」，
+                // 所以这里保持窗口打开，由渲染器继续补抢前台。
+                if (visible && g.lastWakeMs &&
+                    (GetTickCount64() - g.lastWakeMs) < 1000) {
+                    AppendTrace("HOTKEY: just woken, keep launcher open");
+                    return 0;
+                }
+                AppendTrace(visible ? "HOTKEY toggle -> hide" : "HOTKEY toggle -> show");
+                if (visible) Hide();
                 else Show();
             } else if (wParam == 2) {
                 // Ctrl+Alt+G：文件对话框激活时，把前台资源管理器当前目录同步到对话框
