@@ -134,6 +134,11 @@ static LONG g_lastStateSeq = 0;
 static LONG g_lastCmdTail = 0;
 static bool g_uiActive = false;
 static bool g_brainSeen = false;
+// 唤出后的「宽限期」：抢前台过程中的激活抖动（WA_INACTIVE）不当成「用户切到别的窗口了」。
+// 抢前台失败时（前台是 UWP/任务管理器这类不让位的窗口），系统会在 show/SetForegroundWindow
+// 前后补一条 WA_INACTIVE；按老逻辑这会把刚唤出的窗口直接收掉，用户只能再按一次热键。
+static ULONGLONG g_wakeGraceUntil = 0;
+static constexpr ULONGLONG kWakeGraceMs = 900;
 static bool g_holdHide = false;  // 主进程自己的对话框开着：失焦不隐藏
 static int g_menuClickY = -1;   // 最近一次行右键的屏幕 Y：菜单锚定用
 static bool g_skipNextRightUp = false;  // 菜单开着时吞掉的那次右键按下，对应的抬起也要吞
@@ -859,7 +864,10 @@ static void position_ui(HWND hwnd, bool center)
 static bool activate_ui(HWND hwnd)
 {
     if (!hwnd) return false;
-    if (GetForegroundWindow() == hwnd) return true;
+    if (GetForegroundWindow() == hwnd) {
+        renderer_trace("Activate: already foreground");
+        return true;
+    }
 
     // 前台锁只认“最近有输入”：先补一次 Alt 轻敲，把前台授权解锁
     INPUT in[2] = {};
@@ -919,6 +927,8 @@ static void show_ui()
     auto& ctx = *g_ctx;
     HWND hwnd = ctx.ui->window().win32_hwnd();
     const bool wasVisible = hwnd && IsWindowVisible(hwnd);
+    // 唤出宽限期：这段时间内的失焦通知按「抢前台的抖动」处理，不收窗口
+    g_wakeGraceUntil = GetTickCount64() + kWakeGraceMs;
     {
         // 记录激活起点：fg==hwnd 时 activate_ui 会静默成功（不写 Activate 行），
         // 排查「面板没显示」时别把「无 Activate trace」当成「show_ui 没跑」。
@@ -960,6 +970,11 @@ static void show_ui()
     });
     // 设置窗刚关掉 / 别的进程还占着前台时，前台锁可能晚一拍才释放：多补几次
     slint::Timer::single_shot(std::chrono::milliseconds(140), []() { retry_activate(0); });
+    // 注意：这里刻意不做「宽限期结束仍不在前台就收掉」的兜底。
+    // 前台被全屏游戏/受保护进程占住时（SetForegroundWindow 被拒），面板抢不到焦点，
+    // 但用户是主动按热键要唤出它的——这时把它收掉就是「闪一下就没了」，正是
+    // 「Alt+Space 要按两次」的老观感。面板留着，用户点它就能拿到焦点，
+    // 点面板外也会被鼠标捕获兜底收掉。
 }
 
 static void hide_ui()
@@ -1172,11 +1187,13 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case kMsgOutsideClick:
             // 点击了启动器窗口以外的区域：直接隐藏（别名覆盖层等主进程对话框期间除外）
             if (IsWindowVisible(hwnd) && !g_holdHide) {
+                renderer_trace("HIDE req: outside-click");
                 send_req(slintbridge::kReqHide);
                 hide_ui();
             }
             return 0;
         case WM_CLOSE:
+            renderer_trace("HIDE req: window-close");
             send_req(slintbridge::kReqHide);
             hide_ui();
             return 0;
@@ -1187,6 +1204,7 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ClientToScreen(hwnd, &p);
             if (point_outside_panel(hwnd, p)) {
                 if (!g_holdHide) {
+                    renderer_trace("HIDE req: right-down-outside");
                     send_req(slintbridge::kReqHide);
                     hide_ui();
                 }
@@ -1210,6 +1228,7 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ClientToScreen(hwnd, &p);
             if (point_outside_panel(hwnd, p)) {
                 if (!g_holdHide) {
+                    renderer_trace("HIDE req: left-down-outside");
                     send_req(slintbridge::kReqHide);
                     hide_ui();
                 }
@@ -1230,6 +1249,23 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (LOWORD(wp) == WA_INACTIVE) {
                 if (g_uiActive && !g_holdHide) {
                     g_uiActive = false;
+                    // 唤出宽限期内收到失焦：多半是抢前台过程中的抖动（前台是 UWP /
+                    // 任务管理器这类不让位的窗口时，SetForegroundWindow 会被拒，
+                    // 系统随后补一条 WA_INACTIVE）。这时收窗口等于「刚唤出就被自己
+                    // 收掉」，用户得再按一次热键才看得见面板。
+                    // 宽限期内不收，交给 retry_activate 再抢一次前台。
+                    if (GetTickCount64() < g_wakeGraceUntil) {
+                        char tb[128];
+                        snprintf(tb, sizeof(tb), "HIDE req: activate-lost in grace (fg=%p)",
+                                 (void*)GetForegroundWindow());
+                        renderer_trace(tb);
+                        // 面板还在、只是前台被抢走了：补抢一次前台（用户按下热键
+                        // 就是为了用它，不能让它变成一个点不动、也打不了字的面板）
+                        slint::Timer::single_shot(std::chrono::milliseconds(120),
+                                                  []() { retry_activate(0); });
+                        break;
+                    }
+                    renderer_trace("HIDE req: activate-lost");
                     send_req(slintbridge::kReqHide);
                 }
             } else {
@@ -1239,6 +1275,7 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 // 这里无条件恢复无边框 + 关掉 DWM 非客户区渲染。
                 remove_native_frame(hwnd);
                 apply_rounded_region(hwnd);
+                renderer_trace("ACTIVATE: got foreground");
             }
             break;
     }

@@ -153,6 +153,12 @@ Win11 原生轻量全局启动工具（类 Listary / FlowLauncher 功能阉割�
   实际生效的组合显示在托盘提示文案中（本机 Alt+Space 常被 Flow.Launcher 等占用）。
   当输入框已聚焦时，这些本软件自带的全局 `Alt` 热键会被暂时屏蔽（交给「结果项快捷键」独占），不影响输入；
   其它非本软件的 `Alt+` 组合不受影响。
+- **唤出宽限期**：唤出后的 900ms 内，窗口失焦（`WM_ACTIVATE(WA_INACTIVE)`）不再自动隐藏，
+  只补抢一次前台。原因是抢前台期间系统会补一条失焦通知（前台被 UWP/任务管理器这类
+  不让位的窗口占住时尤其明显），老逻辑会把刚唤出的面板立刻收掉，用户表现为
+  「Alt+Space 要按两次才出来」。宽限期结束仍不在前台的面板会被收掉，避免留残面板。
+- **热键连击**：刚唤出 1 秒内再次收到热键，不再按「切换」把窗口收掉（系统偶尔会把
+  同一次按下派发两遍：低级钩子兜底 + `RegisterHotKey`）。
 - **外观**：Win11 DWM 圆角 + 灰色描边（旧系统自动回退 GDI 1px 描边），可由设置 `主题` 页的
   `启用界面美化` 开关整体关闭；同页 `毛玻璃背景` 可叠加亚克力模糊。输入框加高至 56
   逻辑像素。
@@ -211,6 +217,18 @@ make clean       # 清理 CMake 生成的产物
 build\flowtary.exe   :: 主程序，启动后无主窗口、常驻托盘，可被全局热键唤出
 build\evtest.exe     :: Everything IPC 协议冒烟测试工具（控制台）
 ```
+
+### UI 自检（唤出链路）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\uitest.ps1       # 唤出 / 连击 / 收起 四项断言
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\hotkey_repro.ps1 -StealFgMs 250
+```
+
+两个脚本都用 `PostMessage(WM_HOTKEY)` 触发唤出：合成按键带 `LLKHF_INJECTED` 标记，
+低级键盘钩子按设计忽略注入事件，注入按键根本唤不出启动器，而 `WM_HOTKEY` 与真实热键
+走同一条主进程 → 渲染器 → 抢前台链路。`hotkey_repro.ps1` 还能复现「唤出后前台被抢走」
+这一现场（`-Block taskmgr` 用任务管理器占住前台，`-StealFgMs` 模拟外部抢焦点）。
 
 > **热键占用提示**：若 `Alt + Space` 已被其他程序（如 Flow.Launcher）注册，启动时会弹窗
 > 提示一次，并自动改用备用热键 `Alt + Q`。本机旧版进程的内存和 Everything IPC 数字仅是历史记录，
