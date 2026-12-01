@@ -4725,11 +4725,10 @@ static void ShowNotice(const std::wstring& title, const std::wstring& body,
 // 现在的做法：GDI+ 画进 32bpp ARGB 位图（徽标/文字全走抗锯齿），预乘后用
 // UpdateLayeredWindow 逐像素 alpha 上屏，桌面直接透过位图 alpha 显示，不再依赖
 // 色键与 DWM 亚克力；淡入淡出用 ULW 的 SourceConstantAlpha。
-// 底色药丸已按需求去掉：只留「绿圆对勾 + 带细阴影的文字」，桌面整片透出；
-// 没有底板托着，文字必须自带阴影，否则浅色桌面上会糊。
+// 1.3.39 起恢复底色药丸：文字裸浮在桌面上（只剩阴影托底）在浅色壁纸上糊成一片，
+// 看不清字 —— 改为主题卡片底色的胶囊底板 + 细描边，文字阴影随之取消。
 static constexpr int kToastH = 64;          // 位图高（逻辑像素）：徽标与文字的居中基准
 static constexpr int kToastRadius = 15;     // 左侧圆形徽标半径
-static constexpr int kToastTopOffset = 96;  // 距工作区顶边的距离
 static constexpr int kToastFadeIn = 120, kToastHold = 2000, kToastFadeOut = 300;  // ms
 
 struct NativeToast {
@@ -4785,8 +4784,9 @@ static std::wstring ToastElide(Gdiplus::Graphics& gfx, const Gdiplus::Font& font
     return text.substr(0, n) + dots;
 }
 
-// 重画位图：**无底板**（桌面直接透出）+ 绿圆白对勾 + 带细阴影的主题文字。
-// 文字阴影是必须的：没有药丸托底后，浅色系桌面上浅色文字会糊成一片。
+// 重画位图：主题底色的胶囊药丸 + 绿圆白对勾 + 主题文字。
+// 1.3.29~1.3.38 曾按需求去掉底板只留带阴影的文字，浅色壁纸上糊成一片；
+// 1.3.39 起恢复底板（主题 bgCard + border 描边），文字阴影随之取消。
 static void ToastRender(NativeToast* self) {
     const Theme& t = *g.theme;
     // 宽度自适应文案：左边徽标区 tx + 文字（上限 kToastTextCap）+ 右侧留白 padR
@@ -4820,6 +4820,22 @@ static void ToastRender(NativeToast* self) {
 
         const float r = (float)S(kToastRadius);   // 复用为左侧圆形徽标的半径
 
+        // 胶囊底板：主题卡片底色 + 细描边（高内收 1px，留出抗锯齿边不贴边裁切）
+        const float rr = (float)H / 2;  // 圆角 = 半高 → 胶囊
+        const float fw = (float)W - 1, fh = (float)H - 1;
+        GraphicsPath pill;
+        pill.AddArc(0.0f, 0.0f, rr * 2, rr * 2, 180.0f, 90.0f);
+        pill.AddArc(fw - rr * 2, 0.0f, rr * 2, rr * 2, 270.0f, 90.0f);
+        pill.AddArc(fw - rr * 2, fh - rr * 2, rr * 2, rr * 2, 0.0f, 90.0f);
+        pill.AddArc(0.0f, fh - rr * 2, rr * 2, rr * 2, 90.0f, 90.0f);
+        pill.CloseFigure();
+        SolidBrush pillBrush(Color(0xE8, GetRValue(t.bgCard), GetGValue(t.bgCard),
+                                    GetBValue(t.bgCard)));
+        gfx.FillPath(&pillBrush, &pill);
+        Pen pillPen(Color(0x66, GetRValue(t.border), GetGValue(t.border),
+                          GetBValue(t.border)), 1.0f);
+        gfx.DrawPath(&pillPen, &pill);
+
         // 左侧成功徽标：绿圆 + 白对勾（几何与原 .slint 版一致）
         const float cx = (float)S(14) + r, cy = (float)H / 2;
         SolidBrush badgeBrush(Color(0xFF, 0x2E, 0xA3, 0x6B));
@@ -4852,15 +4868,7 @@ static void ToastRender(NativeToast* self) {
             fmt.SetLineAlignment(StringAlignmentCenter);
             fmt.SetFormatFlags(fmt.GetFormatFlags() | StringFormatFlagsNoClip |
                                StringFormatFlagsNoWrap);
-            // 阴影：四个斜向偏移各描一遍半透明黑（GDI+ 没有模糊，多层偏移就是柔边）
-            const float off = (float)S(1.4f);
-            SolidBrush shadowBrush(Color(0xA0, 0x00, 0x00, 0x00));
-            for (int k = 0; k < 4; ++k) {
-                const float ox = (k == 0 || k == 3) ? off : -off;
-                const float oy = (k < 2) ? off : -off;
-                gfx.DrawString(shown.c_str(), (int)shown.size(), &font,
-                               RectF(tx + ox, oy, tw, (float)H), &fmt, &shadowBrush);
-            }
+            // 有胶囊底板托着，文字不再需要阴影，直接画主题色
             SolidBrush textBrush(Color(0xFF, GetRValue(t.text), GetGValue(t.text), GetBValue(t.text)));
             gfx.DrawString(shown.c_str(), (int)shown.size(), &font,
                            RectF(tx, 0, tw, (float)H), &fmt, &textBrush);
@@ -4992,7 +5000,7 @@ static void ShowTopToast(const std::wstring& text) {
     g_toast.text = text;
     ToastRender(&g_toast);
     if (!g_toast.bmp) return;
-    // 跟随鼠标所在显示器：工作区水平居中、距顶 S(96)
+    // 跟随鼠标所在显示器：工作区正中央（水平 + 垂直居中）
     POINT cur {};
     GetCursorPos(&cur);
     MONITORINFO mi {};
@@ -5001,7 +5009,7 @@ static void ShowTopToast(const std::wstring& text) {
     g_toast.y = 0;
     if (GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST), &mi)) {
         g_toast.x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - g_toast.pxW) / 2;
-        g_toast.y = mi.rcWork.top + S(kToastTopOffset);
+        g_toast.y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - g_toast.pxH) / 2;
     }
     const SIZE size { g_toast.pxW, g_toast.pxH };
     const POINT pos { g_toast.x, g_toast.y };
