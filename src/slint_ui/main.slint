@@ -222,12 +222,12 @@ export component MainWindow inherits Window {
         border-width: 1px;
         border-color: #1c2028;
 
-        // 玻璃底色：单独一层并留一点透，DWM 模糊从背后透上来
+        // 玻璃底色：不再依赖 DWM 亚克力背板（它会从圆角外漏出方块），
+        // 由这层自己承担主体色，只留一点点桌面透出保持玻璃感
         Rectangle {
             x: 0; y: 0; width: 100%; height: 100%;
             border-radius: root.th-radius;
             background: @linear-gradient(180deg, root.th-panel-top 0%, root.th-panel-bottom 100%);
-            opacity: 0.60;
         }
 
         // 顶部极淡强调色氛围光，避免整块玻璃发灰
