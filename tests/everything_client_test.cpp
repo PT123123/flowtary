@@ -12,7 +12,26 @@ static void Check(bool ok, const char* what) {
     if (!ok) ++g_fail;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    // 纯文本层：不需要 IPC，也不依赖本机安装
+    df::Query textQ;
+    textQ.isFile = false;
+    textQ.words = {L"电烙铁"};
+    textQ.excludes = {L"temp"};
+    const std::wstring text = df::EverythingSearchText(textQ, false);
+    Check(text.find(L"folder:") != std::wstring::npos, "folder-mode search text limits to folders");
+    Check(text.find(L"!temp") != std::wstring::npos, "excludes become Everything ! terms");
+
+    // --ensure：验证「按需拉起客户端」路径（会启动一个后台 Everything 客户端）
+    if (argc > 1 && std::string(argv[1]) == "--ensure") {
+        const df::EnsureResult r = df::EnsureEverythingClient();
+        std::printf("ensure=%d (0=ready 1=launched 2=gui-fallback 3=not-installed)\n", (int)r);
+        Check(r == df::EnsureResult::Ready || r == df::EnsureResult::Launched,
+              "EnsureEverythingClient brings up IPC in this session");
+        if (r != df::EnsureResult::Ready && r != df::EnsureResult::Launched)
+            return g_fail ? 1 : 0;
+    }
+
     if (!df::EverythingAvailable()) {
         std::printf("SKIP: Everything SDK/IPC unavailable (DLL missing or no client window in session)\n");
         return 0;

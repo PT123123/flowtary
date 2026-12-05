@@ -10,7 +10,7 @@ struct ResultItem {
     hotkey: string,   // 徽章字符（Alt+数字 / Alt+字母）；空 = 不显示
     usage-badge: string, // 使用次数徽章「×N」；空 = 不显示
     usage-tier: int,     // 0=原样 2=常用 3=高频 4=重度（与 GDI 版分档一致）
-    kind: int,        // 与主程序 Row::Kind 对齐：0文件 1文件夹 2网页 3程序 4提示 5组 6命令 7窗口 8置顶 9截图 10定位
+    kind: int,        // 与主程序 Row::Kind 对齐：0文件 1文件夹 2网页 3程序 4提示 5组 6命令 7窗口 8置顶 9截图 10定位 11Everything兜底动作
     icon: image,      // 由 C++ 侧 HICON -> RGBA 注入；空 image 时回退到文字徽标
     glyph: string,    // 图标未就绪时的文字回退（WEB/CMD/...）
     icon-bg: color,

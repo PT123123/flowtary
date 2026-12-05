@@ -50,7 +50,7 @@ Everything **不是**重新成为主后端，只是在 Flowtary 自建索引尚�
 
 ## 接入方式与边界
 
-- 新模块 `src/everything_client.{h,cpp}`：动态加载 `Everything64.dll`（随包放 `vendor/everything/`），只用 `Everything_SetSearchW / QueryW` 等官方查询 API；**不建索引、不枚举目录、不启动任何外部进程**。没装 Everything 时只是一次干净的「不可用」，不会崩溃。
+- 新模块 `src/everything_client.{h,cpp}`：动态加载 `Everything64.dll`（随包放 `vendor/everything/`），只用 `Everything_SetSearchW / QueryW` 等官方查询 API；**不建索引、不枚举目录**。自动路由探测不会启动外部进程；只有用户明确点了下面的动作行才会拉起后台客户端。没装 Everything 时只是一次干净的「不可用」，不会崩溃。
 - SDK 是全局状态，`SetSearch/Query` 无每查询参数，所有导出调用在模块内部互斥。
 - `folder:` / `file:` 过滤、`!` 排除走 Everything 原生语法；特殊字符加引号当字面量。结果复用现有 `g.dfBaseRows` 渲染、自学习、权重链路，不动上层逻辑。
 - `Route::Everything` 在 `search_policy.h` 中实现上述优先级；单元测试覆盖「自建可用时绝不选 Everything」。
@@ -60,13 +60,31 @@ Everything **不是**重新成为主后端，只是在 Flowtary 自建索引尚�
   "C:\Program Files\Everything\Everything.exe" -startup
   ```
 
-  `-startup` 不弹窗口、只有托盘图标。Flowtary **不会**偷偷替用户启动第三方进程（失败时 UI 提示「Everything 查询失败；请确认客户端已启动」）。
+  `-startup` 不弹窗口、只有托盘图标。Flowtary **不会**在自动路由里偷偷启动第三方进程。
+
+## 无结果时的交互（1.3.43）
+
+用户反馈：本机只有 SYSTEM 服务时，上面的自动兜底因为 IPC 不可用而失效，`d 电烙铁` 仍然空。于是加了一条**显式交互**，不让用户卡在空结果上：
+
+1. `d/f` 查询走完当前后端仍无命中时，结果列表底部出现一条可回车/点击的动作行：
+   **「回车：用 Everything 搜索「关键词」」**（副标题说明会拉起后台客户端）。
+   显式 `DfBackend=2`（仅 Windows Search）不显示这条入口；已经走 Everything 还空也不重复显示。
+2. 回车/点击后切到 `Route::Everything`，工作线程调用 `EnsureEverythingClient()`：
+   先探活，失败则 `ShellExecute("Everything.exe -startup")`（后台、无窗口），最多等 3 秒，
+   通了就用 SDK 在 Flowtary 里列出结果，UI 全程不阻塞。
+3. 若 IPC 始终连不上，最后兜底用 `Everything.exe -s "关键词"` 打开它自己的搜索窗口
+   （Everything 官方文档的 `-s` 用法），并在 Flowtary 里提示「已在 Everything 搜索窗口打开」。
+4. 没装 Everything 时动作行不出现；该动作行不记权重、不自学习、不关窗。
+
+这样保留了「自建索引优先」的原则：Everything 通道必须由用户在搜不到时主动选择，而不是抢在主后端前面。
 
 ## 验证记录
 
 - `existing_index_search_test` / `search_policy_test` 全绿；路由优先级断言通过。
 - `everything_client_test` 实测：`d 电烙铁` 返回 `C:\Users\ted\Desktop\crawlbase\电烙铁`；`file:` 模式正确排除文件夹；中文路径 UTF-16 完整（`7535 70D9 94C1` = 电烙铁）。
-- 版本 1.3.42，只做 x64 增量构建。
+- `everything_client_test --ensure`（1.3.43）：从「只有 Session 0 服务」的状态开始，验证
+  `EnsureEverythingClient()` 拉起后台客户端后 SDK 查询成功；测试完已关掉该客户端，只留原服务。
+- 版本 1.3.43，只做 x64 增量构建（主程序 + Slint 渲染器）。
 
 ## 后续
 

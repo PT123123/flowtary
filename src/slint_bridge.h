@@ -93,6 +93,7 @@ enum RowKind : int {
     kRowTop,
     kRowCapture,
     kRowReveal,
+    kRowEverything,
 };
 
 constexpr int kReqRingSize = 16;       // 请求环长度（必须是 2 的幂）
