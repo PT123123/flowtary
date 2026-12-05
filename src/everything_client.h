@@ -22,11 +22,8 @@ int EverythingQuery(const Query& q, bool pathMode, std::vector<Hit>& out);
 // 把 d/f 的结构化查询转成 Everything 原生搜索文本（folder:/! 规则同上）。
 std::wstring EverythingSearchText(const Query& q, bool pathMode);
 
-// 保证用户会话里有 Everything IPC 客户端。探活失败时拉起 `Everything.exe -startup`
-// （后台、不弹窗），最多等 3 秒；仍连不上则交给调用方走 GUI 搜索兜底。
-enum class EnsureResult { Ready, Launched, GuiFallback, NotInstalled };
-EnsureResult EnsureEverythingClient();
-
-// 最后兜底：打开 Everything 搜索窗口并把文本填进搜索框（-s）。
+// 打开 Everything 搜索窗口并把文本填进搜索框（-s）。
+// 这一步本身就是「用户会话客户端」：窗口一出来 IPC 也就可用了，后续 d/f 可直接在
+// Flowtary 内走 SDK。窗口可见 = 用户能立刻确认它真的起来了。
 bool LaunchEverythingSearch(const std::wstring& text);
 } // namespace df

@@ -1292,8 +1292,7 @@ struct DfReply {
     std::vector<df::Hit> hits;
 };
 
-static void DfWsWorker(DWORD gen, const df::Query& q, ft::search::Route route,
-                       bool ensureClient = false) {
+static void DfWsWorker(DWORD gen, const df::Query& q, ft::search::Route route) {
     auto reply = std::make_unique<DfReply>();
     reply->gen = gen;
     reply->route = route;
@@ -1314,26 +1313,8 @@ static void DfWsWorker(DWORD gen, const df::Query& q, ft::search::Route route,
         result = df::FlowtaryIndexQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
         if (result >= 0) appendWorkshop();
     } else if (route == ft::search::Route::Everything) {
-        // 用户从「无结果」动作行点进来：先按需拉起用户会话客户端，再查 SDK。
-        if (ensureClient) {
-            df::EnsureResult st = df::EnsureEverythingClient();
-            if (st == df::EnsureResult::NotInstalled) {
-                result = -1;
-            } else if (st == df::EnsureResult::GuiFallback) {
-                // IPC 始终连不上：把词填进 Everything 自己的搜索窗口，至少让用户看到结果
-                if (df::LaunchEverythingSearch(df::EverythingSearchText(
-                        q, ft::search::HasExplicitPath(q.words)))) {
-                    reply->guiFallback = true;
-                }
-                result = -1;
-            } else {
-                result = df::EverythingQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
-                if (result >= 0) appendWorkshop();
-            }
-        } else {
-            result = df::EverythingQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
-            if (result >= 0) appendWorkshop();
-        }
+        result = df::EverythingQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
+        if (result >= 0) appendWorkshop();
     } else if (route == ft::search::Route::WorkshopCatalog) {
         result = df::WorkshopCatalogQuery(q, reply->hits);
     } else {
@@ -1354,14 +1335,12 @@ static df::Query s_wsJob;
 static ft::search::Route s_wsRoute = ft::search::Route::WindowsSearch;
 static bool s_wsHasJob = false;
 static bool s_wsQuit = false;
-static bool s_wsEnsureClient = false;
 
 static unsigned __stdcall WsThreadProc(LPVOID) {
     for (;;) {
         df::Query q;
         DWORD gen = 0;
         ft::search::Route route = ft::search::Route::WindowsSearch;
-        bool ensureClient = false;
         {
             std::unique_lock<std::mutex> lk(s_wsMu);
             s_wsCv.wait(lk, [] { return s_wsHasJob || s_wsQuit; });
@@ -1369,25 +1348,20 @@ static unsigned __stdcall WsThreadProc(LPVOID) {
             gen = s_wsJobGen;
             route = s_wsRoute;
             q = std::move(s_wsJob);
-            ensureClient = s_wsEnsureClient;
-            s_wsEnsureClient = false;
             s_wsHasJob = false;
         }
-        DfWsWorker(gen, q, route, ensureClient);   // 空闲时阻塞在条件变量上，不占 CPU
+        DfWsWorker(gen, q, route);   // 空闲时阻塞在条件变量上，不占 CPU
     }
     return 0;
 }
 
-static bool WsEnqueue(DWORD gen, const df::Query& q,
-                      ft::search::Route route = ft::search::Route::WindowsSearch,
-                      bool ensureClient = false) {
+static bool WsEnqueue(DWORD gen, const df::Query& q, ft::search::Route route = ft::search::Route::WindowsSearch) {
     static bool started = false;   // StartDfSearch 仅主线程调用：懒启动无竞争
     {
         std::lock_guard<std::mutex> lk(s_wsMu);
         s_wsJobGen = gen;
         s_wsRoute = route;
         s_wsJob = q;
-        s_wsEnsureClient = ensureClient;
         s_wsHasJob = true;
         if (!started) {
             HANDLE thread = (HANDLE)_beginthreadex(nullptr, 0, WsThreadProc, nullptr, 0, nullptr);
@@ -1456,31 +1430,56 @@ static void StartWindowsSearch(ft::search::Route route) {
         if (!g.dfBaseRows.empty()) RenderDfResults();  // 首屏立即呈现，dwWsDone 仍 false
     }
 
+    // 立刻出首屏（含「正在查询 Windows Search…」+ Everything 动作行），不让它等到
+    // 慢速 WS 返回才出现：用户明确要求「触发 Everything 不需要这么久的等待」。
+    if (g.dfBaseRows.empty()) RenderDfResults();
+
     if (!WsEnqueue(g.dfGen.load(), g.dfQuery, route)) {
         g.dfWsDone = g.dfWsFailed = true;
         RenderDfResults();
     }
 }
 
-// 「无结果 → 用 Everything 搜索」动作行被回车/点击触发：
-// 切到 Route::Everything 并让工作线程按需拉起用户会话客户端（不阻塞 UI）。
+// 「用 Everything 搜索」动作行被回车/点击触发。
+// 用户实测：当前后端可能要等十几秒才空手而归，而 Everything 自己的窗口秒出。
+// 所以这里不再有任何等待：
+//   - SDK 已就绪（用户会话客户端在跑）→ 走 SDK，在 Flowtary 内出结果；
+//   - 否则立刻 ShellExecute Everything.exe -s <词> 打开它的搜索窗口。窗口可见本身就是
+//     「真的启动了」的确认，而且它同时注册了 IPC，之后的 d/f 会自动走 SDK。
 static bool StartEverythingFallbackSearch() {
     if (g.mode != Mode::Files || g.dfQuery.words.empty()) return false;
-    ++g.dfGen;
+    ++g.dfGen;   // 取消仍在慢跑的 Windows Search
     g.searchRoute = ft::search::Route::Everything;
-    g.dfWsDone = false;
     g.dfWsFailed = false;
-    g.evGuiFallback = false;
     g.dfBaseRows.clear();
-    g.items.clear();
-    AddHint(L"正在查询 Everything…");
-    g.sel = 0;
-    ArmHistoryClock(L"EV");
-    LayoutAndRepaint();
-    if (!WsEnqueue(g.dfGen.load(), g.dfQuery, ft::search::Route::Everything, /*ensureClient=*/true)) {
-        g.dfWsDone = g.dfWsFailed = true;
-        RenderDfResults();
+
+    if (df::EverythingAvailable()) {
+        g.dfWsDone = false;
+        g.evGuiFallback = false;
+        g.items.clear();
+        AddHint(L"正在查询 Everything…");
+        g.sel = 0;
+        ArmHistoryClock(L"EV");
+        LayoutAndRepaint();
+        if (!WsEnqueue(g.dfGen.load(), g.dfQuery, ft::search::Route::Everything)) {
+            g.dfWsDone = g.dfWsFailed = true;
+            RenderDfResults();
+        }
+        return true;
     }
+
+    const std::wstring text = df::EverythingSearchText(
+        g.dfQuery, ft::search::HasExplicitPath(g.dfQuery.words));
+    const bool opened = df::LaunchEverythingSearch(text);
+    g.dfWsDone = true;
+    g.evGuiFallback = opened;
+    g.dfWsFailed = !opened;
+    g.items.clear();
+    AddHint(opened ? L"已在 Everything 搜索窗口打开（结果见该窗口）"
+                   : L"无法启动 Everything，请确认已安装");
+    g.sel = 0;
+    LayoutAndRepaint();
+    if (opened) ShowTopToast(L"已在 Everything 中搜索");
     return true;
 }
 
@@ -1633,9 +1632,11 @@ static void RenderDfResults() {
         else if (g.dfWsFailed) AddHint(g.searchRoute == ft::search::Route::Everything ? L"Everything 查询失败；请确认客户端已启动" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"C:\\workshop 目录索引查询失败" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"Flowtary 索引查询失败；未启动文件扫描" : L"Windows Search 不可用；未启动文件扫描");
         else AddHint(g.searchRoute == ft::search::Route::Everything ? L"无结果（Everything 索引）" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"无结果（C:\\workshop 应用）" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"无结果（Flowtary 索引）" : L"无结果（仅搜索 Windows Search 已索引的位置）");
 
-        // 搜索不到时给一条可回车的动作行：走 Everything 通道（用户明确要求的交互）。
+        // 一条可回车的动作行：走 Everything 通道（用户明确要求的交互）。
+        // 关键：不再等当前后端跑完才显示——慢索引可能要十几秒，用户等不起。
+        // 只要确认当前走的是慢后端、且没有命中，就立刻把入口摆出来。
         // 显式「仅 Windows Search」(DfBackend=2) 尊重用户设置，不给这个入口。
-        if (g.mode == Mode::Files && g.dfWsDone && g.dfBackend != 2 &&
+        if (g.mode == Mode::Files && g.dfBackend != 2 &&
             g.searchRoute != ft::search::Route::Everything && g.searchRoute != ft::search::Route::WindowsSearchOnly &&
             !g.dfQuery.words.empty() && df::EverythingInstalled()) {
             std::wstring term;
@@ -1646,7 +1647,8 @@ static void RenderDfResults() {
             Row r;
             r.kind = Row::Everything;
             r.title = L"回车：用 Everything 搜索「" + term + L"」";
-            r.sub = L"当前索引无结果 · 拉起后台客户端后在 Flowtary 中显示";
+            r.sub = df::EverythingAvailable() ? L"当前索引无结果 · 在 Flowtary 中出结果"
+                                              : L"立即打开 Everything 搜索窗口（秒出）";
             g.items.push_back(std::move(r));
         }
     }

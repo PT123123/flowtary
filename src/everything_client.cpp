@@ -16,10 +16,8 @@
 #include "everything_client.h"
 
 #include <algorithm>
-#include <chrono>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace df {
@@ -239,21 +237,6 @@ std::wstring EverythingSearchText(const Query& q, bool pathMode) {
 
 bool EverythingInstalled() {
     return !EverythingExePath().empty();
-}
-
-EnsureResult EnsureEverythingClient() {
-    if (EverythingAvailable()) return EnsureResult::Ready;
-    const std::wstring exe = EverythingExePath();
-    if (exe.empty()) return EnsureResult::NotInstalled;
-
-    // -startup = 后台模式：不弹搜索窗口，但会在当前用户会话注册 SDK 所需的 IPC 窗口。
-    HINSTANCE h = ShellExecuteW(nullptr, L"open", exe.c_str(), L"-startup", nullptr, SW_HIDE);
-    if ((INT_PTR)h <= 32) return EnsureResult::GuiFallback;
-    for (int i = 0; i < 30; ++i) {          // 最多 3 秒，工作线程里等，不卡 UI
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (EverythingAvailable()) return EnsureResult::Launched;
-    }
-    return EnsureResult::GuiFallback;
 }
 
 bool LaunchEverythingSearch(const std::wstring& text) {

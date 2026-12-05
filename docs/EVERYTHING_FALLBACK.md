@@ -62,19 +62,24 @@ Everything **不是**重新成为主后端，只是在 Flowtary 自建索引尚�
 
   `-startup` 不弹窗口、只有托盘图标。Flowtary **不会**在自动路由里偷偷启动第三方进程。
 
-## 无结果时的交互（1.3.43）
+## 无结果时的交互（1.3.43 加入，1.3.44 修正等待）
 
-用户反馈：本机只有 SYSTEM 服务时，上面的自动兜底因为 IPC 不可用而失效，`d 电烙铁` 仍然空。于是加了一条**显式交互**，不让用户卡在空结果上：
+用户反馈：本机只有 SYSTEM 服务时，自动兜底因 IPC 不可用而失效；而且慢后端可能要十几秒
+才返回空结果，用户等不及就切走了，回来也看不出到底有没有启动；同时 Everything 自己的窗口
+搜索是秒出的。1.3.44 按这个反馈把「等待」整段拿掉：
 
-1. `d/f` 查询走完当前后端仍无命中时，结果列表底部出现一条可回车/点击的动作行：
-   **「回车：用 Everything 搜索「关键词」」**（副标题说明会拉起后台客户端）。
-   显式 `DfBackend=2`（仅 Windows Search）不显示这条入口；已经走 Everything 还空也不重复显示。
-2. 回车/点击后切到 `Route::Everything`，工作线程调用 `EnsureEverythingClient()`：
-   先探活，失败则 `ShellExecute("Everything.exe -startup")`（后台、无窗口），最多等 3 秒，
-   通了就用 SDK 在 Flowtary 里列出结果，UI 全程不阻塞。
-3. 若 IPC 始终连不上，最后兜底用 `Everything.exe -s "关键词"` 打开它自己的搜索窗口
-   （Everything 官方文档的 `-s` 用法），并在 Flowtary 里提示「已在 Everything 搜索窗口打开」。
-4. 没装 Everything 时动作行不出现；该动作行不记权重、不自学习、不关窗。
+1. **入口立刻出现**：`d/f` 查询一派发就渲染首屏（不等慢后端返回）。只要当前走的是慢后端
+   且暂无命中，就显示可回车/点击的动作行「回车：用 Everything 搜索「关键词」」。
+   显式 `DfBackend=2`（仅 Windows Search）不显示；已经走 Everything 不重复显示。
+2. **触发零等待**：
+   - SDK 已就绪（用户会话客户端在跑）→ 直接走 SDK，Flowtary 内出结果（毫秒级）。
+   - SDK 不就绪 → 立刻 `ShellExecute("Everything.exe -s <词>")` 打开它自己的搜索窗口。
+     **不再拉 `-startup` 后等 3 秒**：窗口可见就是「真的启动了」的确认，用户能直接看到结果，
+     而且这个窗口同时注册了 IPC，之后的 d/f 会自动走 SDK 在 Flowtary 内出结果。
+3. Flowtary 侧同时留一条明确状态提示「已在 Everything 搜索窗口打开」+ 轻量 toast，
+   解决「切回来不知道启动了没」的问题。
+4. 回车触发时 `++g.dfGen` 会取消仍在慢跑的 Windows Search，不会两套结果打架。
+5. 没装 Everything 时动作行不出现；该动作行不记权重、不自学习、不关窗。
 
 这样保留了「自建索引优先」的原则：Everything 通道必须由用户在搜不到时主动选择，而不是抢在主后端前面。
 
@@ -82,9 +87,9 @@ Everything **不是**重新成为主后端，只是在 Flowtary 自建索引尚�
 
 - `existing_index_search_test` / `search_policy_test` 全绿；路由优先级断言通过。
 - `everything_client_test` 实测：`d 电烙铁` 返回 `C:\Users\user\Desktop\crawlbase\电烙铁`；`file:` 模式正确排除文件夹；中文路径 UTF-16 完整（`7535 70D9 94C1` = 电烙铁）。
-- `everything_client_test --ensure`（1.3.43）：从「只有 Session 0 服务」的状态开始，验证
-  `EnsureEverythingClient()` 拉起后台客户端后 SDK 查询成功；测试完已关掉该客户端，只留原服务。
-- 版本 1.3.43，只做 x64 增量构建（主程序 + Slint 渲染器）。
+- 1.3.43 曾验证按需 `-startup` + 等 3 秒能通，但用户实测等待不可接受，1.3.44 已移除该等待。
+- 版本 1.3.44，只做 x64 增量构建（主程序 + Slint 渲染器）。`-s` GUI 兜底按官方文档实现，
+  未自动弹窗做 GUI 自测（用户边界：不主动接管图形界面）。
 
 ## 后续
 
