@@ -184,6 +184,7 @@ struct App {
     // 路径中任一层名以 '.' 开头（目录 .git / .vscode，或文件 .gitignore）即过滤该行。
     bool skipDotFolders = true;
     int dfBackend = 0;          // d/f 后端：0=自动（Flowtary 优先）1=仅 Flowtary 2=仅 Windows Search
+    bool dfFastRoute = false;   // 上一轮 d/f 走的是快后端（Everything）：下一轮防抖缩到 kDebounceFastMs
     bool evGuiFallback = false; // 本轮 Everything 兜底走了 GUI 搜索窗口（IPC 连不上）
     bool fdjEnabled = false;   // 文件对话框跳转总开关（默认关；UI 在设置「常规」Tab，勾选才装钩子 DLL）
     bool topEnabled = true;    // top 命令开关（默认开：空格+top 回车置顶/取消置顶当前窗口）
@@ -329,6 +330,9 @@ static inline bool IsWelcomeState() {
 }
 constexpr UINT kHistFlushMs = 4000;        // 静置 4s 视为这一轮打完了（程序搜索逐字同步出结果，不落盘会一行一个前缀）
 constexpr int kDebounceMs = 120;
+// Everything 路由的单次查询只有 ~20ms（SDK IPC 底价），防抖只需合并快速连击；
+// 120ms 是给 Windows Search（秒级）准备的，对 Everything 是纯等待。
+constexpr int kDebounceFastMs = 30;
 constexpr int kWeightSaveDelayMs = 3000;   // 延迟合并写盘的等待时间
 constexpr int WM_APP_TRAY = WM_APP + 1;
 constexpr int WM_APP_PROGRAMS_READY = WM_APP + 2;  // 工作线程扫描完成，回主线程接管结果
@@ -1450,6 +1454,7 @@ static bool StartEverythingFallbackSearch() {
     if (g.mode != Mode::Files || g.dfQuery.words.empty()) return false;
     ++g.dfGen;   // 取消仍在慢跑的 Windows Search
     g.searchRoute = ft::search::Route::Everything;
+    g.dfFastRoute = true;   // 用户明确选了快通道：后续按键用短防抖
     g.dfWsFailed = false;
     g.dfBaseRows.clear();
 
@@ -1493,6 +1498,7 @@ static void StartDfSearch() {
     // 且探测本身不拉起进程、不建索引（只检查 SDK DLL + 用户会话 IPC 窗口）。
     g.searchRoute = ft::search::SelectRoute(g.dfBackend, df::FlowtaryIndexAvailable(),
                                             df::WorkshopCatalogAvailable(), df::EverythingAvailable());
+    g.dfFastRoute = (g.searchRoute == ft::search::Route::Everything);
     if (g.searchRoute == ft::search::Route::WindowsSearch ||
         g.searchRoute == ft::search::Route::WindowsSearchOnly) {
         StartWindowsSearch(g.searchRoute);
@@ -2055,7 +2061,10 @@ static void Refresh() {
                 AddHint(L"正在搜索…");
                 // f/d 自学习：以前打开过的条目先置顶（索引 结果到达后再合并）
                 PrependLearnedRows(g.evTermKey);
-                SetTimer(g.hwnd, kTimerDebounce, kDebounceMs, nullptr);
+                // 快后端（Everything，~20ms/次）用短防抖让打字接近 Everything 本体的手感；
+                // 慢后端维持 120ms 防抖。上一轮路由未知时按慢算，第一次查询后自动加速。
+                SetTimer(g.hwnd, kTimerDebounce,
+                         g.dfFastRoute ? kDebounceFastMs : kDebounceMs, nullptr);
             }
         } else if (FindWebCmd(tok)) {
             const WebCmd* w = FindWebCmd(tok);

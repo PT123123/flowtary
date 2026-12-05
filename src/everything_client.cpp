@@ -16,6 +16,7 @@
 #include "everything_client.h"
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -125,7 +126,10 @@ std::wstring QuoteTerm(const std::wstring& word) {
 
 std::wstring BuildSearch(const Query& q, bool pathMode) {
     std::wstring s;
+    // 服务端就过滤掉另一类：f 查询不让文件夹吃掉 max 结果预算（反之亦然），
+    // 也省掉客户端侧一次全量过滤。
     if (!q.isFile) s += L"folder: ";
+    else s += L"file: ";
     for (size_t i = 0; i < q.words.size(); ++i) {
         if (i) s += L' ';
         s += QuoteTerm(q.words[i]);
@@ -146,18 +150,31 @@ std::wstring BuildSearch(const Query& q, bool pathMode) {
 
 bool EverythingAvailable() {
     std::lock_guard<std::mutex> lk(g_apiMu);
+    // 探活结果缓存 3 秒：d/f 每次按键都探测会让延迟翻倍。
+    // 客户端中途退出最多晚 3 秒才感知，之后查询失败会走兜底，可接受。
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point s_checked{};
+    static bool s_ok = false;
+    if (s_checked.time_since_epoch().count() != 0 &&
+        Clock::now() - s_checked < std::chrono::seconds(3)) {
+        return s_ok;
+    }
     if (!LoadApiLocked()) return false;
     // SDK 报错 7 = INVALIDCALL：Everything 客户端 IPC 窗口不在当前会话。
-    // 用一次最小查询探活（不返回实际结果，只是让 SDK 走完 IPC 往返）。
+    // 探活词必须窄：空查询会让 Everything 物化全盘匹配集（冷态 5s+），
+    // 一个必然无命中的词让服务端零成本应答，只验证 IPC 往返本身。
     g_api.reset();
     g_api.setMax(1);
     g_api.setSort(kSortPathAscending);
     g_api.setReqFlags(kReqFileName | kReqPath | kReqFullPath);
     g_api.setMatchPath(FALSE);
-    g_api.setSearch(L"");
+    g_api.setSearch(L"Flowtary IPC probe Zq7Xw2");
     const BOOL ok = g_api.query(TRUE);
-    if (!ok && g_api.getError() != 0) return false;   // 客户端不在 → 报 7
-    return true;
+    // 缓存时间戳必须取「写缓存那一刻」：探活若耗时（或将来变贵），
+    // 用查询开始的时间会让缓存刚写完就过期（1.3.46 前的真实 bug）。
+    s_checked = Clock::now();
+    s_ok = (ok != FALSE);
+    return s_ok;
 }
 
 int EverythingQuery(const Query& q, bool pathMode, std::vector<Hit>& out) {
