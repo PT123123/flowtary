@@ -160,6 +160,7 @@ else()
   add_executable(everything_client_test tests/everything_client_test.cpp src/everything_client.cpp)
   set_target_properties(everything_client_test PROPERTIES OUTPUT_NAME everything_client_test)
   target_include_directories(everything_client_test PRIVATE src)
+  target_link_libraries(everything_client_test PRIVATE shell32 advapi32)
 
   # d/f 搜索后端诊断工具（仅查询已有 Windows Search 索引）
   # （df_search 只按文件名/路径文本匹配）

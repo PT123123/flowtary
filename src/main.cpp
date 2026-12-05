@@ -119,7 +119,7 @@ struct Program {
 struct Row {
     // Reveal：搜索框里直接粘贴了「文件」路径时的直达项 —— 回车不启动该文件，
     // 而是在资源管理器中打开其所在文件夹并选中它（action 为文件完整路径）。
-    enum Kind { File, Folder, Web, Prog, Hint, Group, Shell, Window, Top, Capture, Reveal };
+    enum Kind { File, Folder, Web, Prog, Hint, Group, Shell, Window, Top, Capture, Reveal, Everything };
     Kind kind = Hint;
     std::wstring title;
     std::wstring sub;     // 路径 / URL 说明
@@ -184,6 +184,7 @@ struct App {
     // 路径中任一层名以 '.' 开头（目录 .git / .vscode，或文件 .gitignore）即过滤该行。
     bool skipDotFolders = true;
     int dfBackend = 0;          // d/f 后端：0=自动（Flowtary 优先）1=仅 Flowtary 2=仅 Windows Search
+    bool evGuiFallback = false; // 本轮 Everything 兜底走了 GUI 搜索窗口（IPC 连不上）
     bool fdjEnabled = true;    // 文件对话框跳转总开关（默认开；UI 在设置「常规」Tab，不再放托盘菜单）
     bool topEnabled = true;    // top 命令开关（默认开：空格+top 回车置顶/取消置顶当前窗口）
     bool cmdEnabled = true;    // cmd 命令开关（默认开：空格+cmd 执行 Shell 命令，原 "> 命令"）
@@ -1287,10 +1288,12 @@ struct DfReply {
     DWORD gen;
     ft::search::Route route;
     bool failed;
+    bool guiFallback = false;   // Everything 客户端连不上，已改为打开它的搜索窗口
     std::vector<df::Hit> hits;
 };
 
-static void DfWsWorker(DWORD gen, const df::Query& q, ft::search::Route route) {
+static void DfWsWorker(DWORD gen, const df::Query& q, ft::search::Route route,
+                       bool ensureClient = false) {
     auto reply = std::make_unique<DfReply>();
     reply->gen = gen;
     reply->route = route;
@@ -1311,8 +1314,26 @@ static void DfWsWorker(DWORD gen, const df::Query& q, ft::search::Route route) {
         result = df::FlowtaryIndexQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
         if (result >= 0) appendWorkshop();
     } else if (route == ft::search::Route::Everything) {
-        result = df::EverythingQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
-        if (result >= 0) appendWorkshop();
+        // 用户从「无结果」动作行点进来：先按需拉起用户会话客户端，再查 SDK。
+        if (ensureClient) {
+            df::EnsureResult st = df::EnsureEverythingClient();
+            if (st == df::EnsureResult::NotInstalled) {
+                result = -1;
+            } else if (st == df::EnsureResult::GuiFallback) {
+                // IPC 始终连不上：把词填进 Everything 自己的搜索窗口，至少让用户看到结果
+                if (df::LaunchEverythingSearch(df::EverythingSearchText(
+                        q, ft::search::HasExplicitPath(q.words)))) {
+                    reply->guiFallback = true;
+                }
+                result = -1;
+            } else {
+                result = df::EverythingQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
+                if (result >= 0) appendWorkshop();
+            }
+        } else {
+            result = df::EverythingQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
+            if (result >= 0) appendWorkshop();
+        }
     } else if (route == ft::search::Route::WorkshopCatalog) {
         result = df::WorkshopCatalogQuery(q, reply->hits);
     } else {
@@ -1333,12 +1354,14 @@ static df::Query s_wsJob;
 static ft::search::Route s_wsRoute = ft::search::Route::WindowsSearch;
 static bool s_wsHasJob = false;
 static bool s_wsQuit = false;
+static bool s_wsEnsureClient = false;
 
 static unsigned __stdcall WsThreadProc(LPVOID) {
     for (;;) {
         df::Query q;
         DWORD gen = 0;
         ft::search::Route route = ft::search::Route::WindowsSearch;
+        bool ensureClient = false;
         {
             std::unique_lock<std::mutex> lk(s_wsMu);
             s_wsCv.wait(lk, [] { return s_wsHasJob || s_wsQuit; });
@@ -1346,20 +1369,25 @@ static unsigned __stdcall WsThreadProc(LPVOID) {
             gen = s_wsJobGen;
             route = s_wsRoute;
             q = std::move(s_wsJob);
+            ensureClient = s_wsEnsureClient;
+            s_wsEnsureClient = false;
             s_wsHasJob = false;
         }
-        DfWsWorker(gen, q, route);   // 空闲时阻塞在条件变量上，不占 CPU
+        DfWsWorker(gen, q, route, ensureClient);   // 空闲时阻塞在条件变量上，不占 CPU
     }
     return 0;
 }
 
-static bool WsEnqueue(DWORD gen, const df::Query& q, ft::search::Route route = ft::search::Route::WindowsSearch) {
+static bool WsEnqueue(DWORD gen, const df::Query& q,
+                      ft::search::Route route = ft::search::Route::WindowsSearch,
+                      bool ensureClient = false) {
     static bool started = false;   // StartDfSearch 仅主线程调用：懒启动无竞争
     {
         std::lock_guard<std::mutex> lk(s_wsMu);
         s_wsJobGen = gen;
         s_wsRoute = route;
         s_wsJob = q;
+        s_wsEnsureClient = ensureClient;
         s_wsHasJob = true;
         if (!started) {
             HANDLE thread = (HANDLE)_beginthreadex(nullptr, 0, WsThreadProc, nullptr, 0, nullptr);
@@ -1434,10 +1462,33 @@ static void StartWindowsSearch(ft::search::Route route) {
     }
 }
 
+// 「无结果 → 用 Everything 搜索」动作行被回车/点击触发：
+// 切到 Route::Everything 并让工作线程按需拉起用户会话客户端（不阻塞 UI）。
+static bool StartEverythingFallbackSearch() {
+    if (g.mode != Mode::Files || g.dfQuery.words.empty()) return false;
+    ++g.dfGen;
+    g.searchRoute = ft::search::Route::Everything;
+    g.dfWsDone = false;
+    g.dfWsFailed = false;
+    g.evGuiFallback = false;
+    g.dfBaseRows.clear();
+    g.items.clear();
+    AddHint(L"正在查询 Everything…");
+    g.sel = 0;
+    ArmHistoryClock(L"EV");
+    LayoutAndRepaint();
+    if (!WsEnqueue(g.dfGen.load(), g.dfQuery, ft::search::Route::Everything, /*ensureClient=*/true)) {
+        g.dfWsDone = g.dfWsFailed = true;
+        RenderDfResults();
+    }
+    return true;
+}
+
 static void StartDfSearch() {
     ++g.dfGen;
 
     g.dfWsFailed = false;
+    g.evGuiFallback = false;
     g.dfBaseRows.clear();
     // Everything 只在自建索引不可用时兜底：把它放在 SelectRoute 的最后一位，
     // 且探测本身不拉起进程、不建索引（只检查 SDK DLL + 用户会话 IPC 窗口）。
@@ -1577,8 +1628,27 @@ static void RenderDfResults() {
     NoteHistoryFirstPaint();
     if (g.items.empty()) {
         if (!g.dfWsDone) AddHint(g.searchRoute == ft::search::Route::FlowtaryIndex ? L"正在查询 Flowtary 索引…" : g.searchRoute == ft::search::Route::Everything ? L"正在查询 Everything…" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"正在查询 C:\\workshop 应用…" : L"正在查询 Windows Search…");
+        else if (g.searchRoute == ft::search::Route::Everything && g.evGuiFallback)
+            AddHint(L"已在 Everything 搜索窗口打开（客户端 IPC 暂不可用）");
         else if (g.dfWsFailed) AddHint(g.searchRoute == ft::search::Route::Everything ? L"Everything 查询失败；请确认客户端已启动" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"C:\\workshop 目录索引查询失败" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"Flowtary 索引查询失败；未启动文件扫描" : L"Windows Search 不可用；未启动文件扫描");
         else AddHint(g.searchRoute == ft::search::Route::Everything ? L"无结果（Everything 索引）" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"无结果（C:\\workshop 应用）" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"无结果（Flowtary 索引）" : L"无结果（仅搜索 Windows Search 已索引的位置）");
+
+        // 搜索不到时给一条可回车的动作行：走 Everything 通道（用户明确要求的交互）。
+        // 显式「仅 Windows Search」(DfBackend=2) 尊重用户设置，不给这个入口。
+        if (g.mode == Mode::Files && g.dfWsDone && g.dfBackend != 2 &&
+            g.searchRoute != ft::search::Route::Everything && g.searchRoute != ft::search::Route::WindowsSearchOnly &&
+            !g.dfQuery.words.empty() && df::EverythingInstalled()) {
+            std::wstring term;
+            for (size_t i = 0; i < g.dfQuery.words.size(); ++i) {
+                if (i) term += L' ';
+                term += g.dfQuery.words[i];
+            }
+            Row r;
+            r.kind = Row::Everything;
+            r.title = L"回车：用 Everything 搜索「" + term + L"」";
+            r.sub = L"当前索引无结果 · 拉起后台客户端后在 Flowtary 中显示";
+            g.items.push_back(std::move(r));
+        }
     }
     if (g.dfWsDone) {
         g.qMissed.clear();
@@ -1599,6 +1669,7 @@ static void HandleDfReply(DfReply* r) {
         g.searchRoute != r->route) return;
     g.dfWsDone = true;
     g.dfWsFailed = r->failed;
+    g.evGuiFallback = r->guiFallback;
     g.qWsRows = (int)r->hits.size();
     std::vector<Row> rows;
     if (!r->failed) {
@@ -2207,6 +2278,7 @@ static bool ExecuteRow(Row& r, ExecKind ek = ExecKind::Normal) {
             return ShellOpen(L"open", g.captureExe.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
         }
         case Row::Hint:
+        case Row::Everything:   // 由 ExecuteSelected 拦截，不会走到这里
             break;
     }
     return false;
@@ -2266,6 +2338,11 @@ static std::wstring OpenFailureText(const Row& r) {
 
 static void ExecuteSelected(ExecKind ek = ExecKind::Normal) {
     if (g.sel < 0 || g.sel >= (int)g.items.size()) return;
+    // Everything 动作行不是文件：不记权重/不自学习/不关窗，只切换后端重查
+    if (g.items[g.sel].kind == Row::Everything) {
+        StartEverythingFallbackSearch();
+        return;
+    }
     RecordClickWeight(g.items[g.sel]);  // 点击/回车/快捷键选中即记权重（内部过滤非本地条目与不保存的前缀）
     if (ExecuteRow(g.items[g.sel], ek)) {
         RecordLearned(g.items[g.sel]);  // f/d 打开成功 → 记为自学习条目（含 .lnk 快捷方式）

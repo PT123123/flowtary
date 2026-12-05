@@ -15,10 +15,10 @@
 
 #define FT_VER_MAJOR 1
 #define FT_VER_MINOR 3
-#define FT_VER_PATCH 42
+#define FT_VER_PATCH 43
 
-#define FT_VER_COMMA 1,3,42        /* rc: FILEVERSION / PRODUCTVERSION */
-#define FT_VER_DOT   "1.3.42"      /* rc string fields + release 流程 */
+#define FT_VER_COMMA 1,3,43        /* rc: FILEVERSION / PRODUCTVERSION */
+#define FT_VER_DOT   "1.3.43"      /* rc string fields + release 流程 */
 
 #define FT_PRODUCT_NAME "Flowtary"
 #define FT_FILE_DESC    "Flowtary Launcher"

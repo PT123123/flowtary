@@ -363,6 +363,7 @@ static const char* glyph_for(int kind)
         case slintbridge::kRowWindow: return "WIN";
         case slintbridge::kRowTop: return "TOP";
         case slintbridge::kRowCapture: return "CAM";
+        case slintbridge::kRowEverything: return "EV";
         default: return "";
     }
 }
@@ -381,6 +382,7 @@ static slint::Color bg_for(int kind)
         case slintbridge::kRowTop: c[0]=rgb[1][0]; c[1]=rgb[1][1]; c[2]=rgb[1][2]; break;
         case slintbridge::kRowCapture: c[0]=rgb[5][0]; c[1]=rgb[5][1]; c[2]=rgb[5][2]; break;
         case slintbridge::kRowShell: c[0]=rgb[6][0]; c[1]=rgb[6][1]; c[2]=rgb[6][2]; break;
+        case slintbridge::kRowEverything: c[0]=rgb[2][0]; c[1]=rgb[2][1]; c[2]=rgb[2][2]; break;
         default: break;
     }
     return slint::Color::from_rgb_uint8(c[0], c[1], c[2]);

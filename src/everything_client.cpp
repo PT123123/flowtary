@@ -11,12 +11,15 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
 
 #include "everything_client.h"
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace df {
@@ -186,6 +189,85 @@ int EverythingQuery(const Query& q, bool pathMode, std::vector<Hit>& out) {
         out.push_back(std::move(hit));
     }
     return (int)out.size();
+}
+
+// ---- 按需拉起客户端 / GUI 兜底 ----
+
+std::wstring RegistryInstallDir(HKEY root, const wchar_t* subKey) {
+    HKEY h = nullptr;
+    if (RegOpenKeyExW(root, subKey, 0, KEY_READ, &h) != ERROR_SUCCESS) return {};
+    wchar_t buf[2048]{};
+    DWORD len = (DWORD)sizeof(buf);
+    std::wstring dir;
+    if (RegQueryValueExW(h, L"InstallLocation", nullptr, nullptr, (BYTE*)buf, &len) == ERROR_SUCCESS) {
+        dir.assign(buf, len / sizeof(wchar_t));
+        while (!dir.empty() && dir.back() == L'\0') dir.pop_back();
+    }
+    RegCloseKey(h);
+    return dir;
+}
+
+std::wstring EverythingExePath() {
+    const wchar_t* uninstallKeys[] = {
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Everything",
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Everything 1.5a",
+    };
+    std::vector<std::wstring> dirs;
+    for (auto* key : uninstallKeys) {
+        for (HKEY root : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER }) {
+            std::wstring d = RegistryInstallDir(root, key);
+            if (!d.empty()) dirs.push_back(std::move(d));
+        }
+    }
+    wchar_t buf[2048]{};
+    if (ExpandEnvironmentStringsW(L"%ProgramFiles%\\Everything", buf, (DWORD)std::size(buf))) dirs.emplace_back(buf);
+    if (ExpandEnvironmentStringsW(L"%ProgramFiles(x86)%\\Everything", buf, (DWORD)std::size(buf))) dirs.emplace_back(buf);
+    dirs.emplace_back(L"C:\\Program Files\\Everything");
+    dirs.emplace_back(L"C:\\Program Files (x86)\\Everything");
+    for (const auto& d : dirs) {
+        if (d.empty()) continue;
+        std::wstring exe = d + L"\\Everything.exe";
+        if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) return exe;
+    }
+    if (SearchPathW(nullptr, L"Everything.exe", nullptr, (DWORD)std::size(buf), buf, nullptr)) return buf;
+    return {};
+}
+
+std::wstring EverythingSearchText(const Query& q, bool pathMode) {
+    return BuildSearch(q, pathMode);
+}
+
+bool EverythingInstalled() {
+    return !EverythingExePath().empty();
+}
+
+EnsureResult EnsureEverythingClient() {
+    if (EverythingAvailable()) return EnsureResult::Ready;
+    const std::wstring exe = EverythingExePath();
+    if (exe.empty()) return EnsureResult::NotInstalled;
+
+    // -startup = 后台模式：不弹搜索窗口，但会在当前用户会话注册 SDK 所需的 IPC 窗口。
+    HINSTANCE h = ShellExecuteW(nullptr, L"open", exe.c_str(), L"-startup", nullptr, SW_HIDE);
+    if ((INT_PTR)h <= 32) return EnsureResult::GuiFallback;
+    for (int i = 0; i < 30; ++i) {          // 最多 3 秒，工作线程里等，不卡 UI
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (EverythingAvailable()) return EnsureResult::Launched;
+    }
+    return EnsureResult::GuiFallback;
+}
+
+bool LaunchEverythingSearch(const std::wstring& text) {
+    const std::wstring exe = EverythingExePath();
+    if (exe.empty()) return false;
+    std::wstring escaped;
+    escaped.reserve(text.size() + 8);
+    for (wchar_t c : text) {
+        if (c == L'"') escaped += L"\"\"\"";   // Everything 用三个引号表示一个字面量引号
+        else escaped += c;
+    }
+    const std::wstring args = L"-s \"" + escaped + L"\"";
+    HINSTANCE h = ShellExecuteW(nullptr, L"open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
+    return (INT_PTR)h > 32;
 }
 
 } // namespace df
