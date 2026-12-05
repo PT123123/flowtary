@@ -278,6 +278,9 @@ static std::vector<FormRow> BuildRows(int tab) {
                                   g_s.centerWake));
             v.push_back(RowCheck(ID_FDJ, L"文件对话框跳转（在文件对话框中直接定位文件夹）",
                                  g_s.fdjEnabled));
+            v.push_back(RowHint(0,
+                                L"默认关闭。开启后会向文件对话框所属进程注入钩子 DLL，安装目录里的 "
+                                L"filedlg_hook*.dll 可能被占用而无法删除；在这里关掉即可释放。"));
             v.push_back(RowChoice(ID_DFBACKEND, L"d/f 搜索后端：", ft::DfBackendOptions(),
                                   g_s.dfBackend));
             v.push_back(MakeRow(0, kLabel,

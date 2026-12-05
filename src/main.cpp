@@ -185,7 +185,7 @@ struct App {
     bool skipDotFolders = true;
     int dfBackend = 0;          // d/f 后端：0=自动（Flowtary 优先）1=仅 Flowtary 2=仅 Windows Search
     bool evGuiFallback = false; // 本轮 Everything 兜底走了 GUI 搜索窗口（IPC 连不上）
-    bool fdjEnabled = true;    // 文件对话框跳转总开关（默认开；UI 在设置「常规」Tab，不再放托盘菜单）
+    bool fdjEnabled = false;   // 文件对话框跳转总开关（默认关；UI 在设置「常规」Tab，勾选才装钩子 DLL）
     bool topEnabled = true;    // top 命令开关（默认开：空格+top 回车置顶/取消置顶当前窗口）
     bool cmdEnabled = true;    // cmd 命令开关（默认开：空格+cmd 执行 Shell 命令，原 "> 命令"）
     bool winEnabled = true;    // w 命令开关（默认开：空格+w 切换窗口，原 "< 关键词"）
@@ -3790,6 +3790,7 @@ static void ReplaySettings() {
     LoadGroupRules();
     LoadExcludePaths();  // 含 RebuildExcludeNorm()
     g.fdjEnabled = fdj_enabled();
+    fdj_apply_enabled();   // 关掉时立刻卸载钩子并释放 filedlg_hook*.dll（可删除）
     g.windowCache.clear();  // 刷新间隔可能改小了：立即失效，不等旧间隔
     g.windowCacheTick = 0;
     ApplyTheme();

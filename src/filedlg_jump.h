@@ -50,10 +50,14 @@ static const WCHAR* FDJ_AGENT32_CLASS = L"FlowtaryFDJAgent32";
 // 返回是否初始化成功（失败不弹窗，静默返回 false）。
 BOOL  fdj_init(HWND hostWnd);
 
-// 卸载：移除窗口事件钩子，卸载 CBT 钩子，结束 32 位助手进程。务必在程序退出前调用。
+// 卸载：移除窗口事件钩子，卸载 CBT 钩子，释放 DLL 文件锁，结束 32 位助手进程。
+// 务必在程序退出前调用。
 void  fdj_uninit(void);
 
-// 功能开关（读写注册表 HKCU\Software\Flowtary\FileDlgJump，默认开）。
+// 设置保存后按当前开关装/卸钩子（关闭时立刻 FreeLibrary，DLL 可删除）。
+void  fdj_apply_enabled(void);
+
+// 功能开关（读写注册表 HKCU\Software\Flowtary\FileDlgJump，1.3.45 起默认关）。
 BOOL  fdj_enabled(void);
 void  fdj_set_enabled(BOOL on);
 

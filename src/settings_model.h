@@ -35,6 +35,10 @@ void SaveRegText(const WCHAR* name, const std::wstring& text);
 bool RegGetDword(const WCHAR* name, DWORD& out);
 void RegSetDword(const WCHAR* name, DWORD v);
 
+// 文件对话框跳转开关：默认关闭（钩子 DLL 会注入其它进程，可能锁住安装目录文件）。
+// 首次运行旧版本时做一次性迁移：强制写 0，之后完全由设置里的勾选决定。
+bool LoadFileDlgJumpEnabled();
+
 // ---------------- 数据结构 ----------------
 struct WebCmd {
     std::wstring prefix;       // 已小写
@@ -126,7 +130,7 @@ struct Settings {
     // 唤起热键总开关：只读。托盘菜单可实时改它，sidecar 保存时不回写，
     // 否则会把用户在设置窗打开期间的托盘操作覆盖掉。
     bool hotkeyWake = true;
-    bool fdjEnabled = true;
+    bool fdjEnabled = false;
     bool startupWanted = false;
     // 主题
     int themeIdx = 0;

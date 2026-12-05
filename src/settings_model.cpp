@@ -98,6 +98,20 @@ void RegSetDword(const WCHAR* name, DWORD v) {
     RegSetKeyValueW(HKEY_CURRENT_USER, kRegPath, name, REG_DWORD, &v, sizeof(v));
 }
 
+bool LoadFileDlgJumpEnabled() {
+    // 1.3.45 起默认关闭：升级时强制关一次（旧版本默认开，注册表里可能留着 1），
+    // 之后只认用户自己在设置「常规」里的勾选。
+    static const WCHAR* kMigrated = L"FileDlgJumpDefaultOffV1345";
+    DWORD migrated = 0;
+    if (!RegGetDword(kMigrated, migrated)) {
+        RegSetDword(kMigrated, 1);
+        RegSetDword(L"FileDlgJump", 0);
+        return false;
+    }
+    DWORD v = 0;
+    return RegGetDword(L"FileDlgJump", v) && v != 0;   // 缺键 = 关
+}
+
 // ---------------- 网页规则 ----------------
 
 static const WCHAR* const kDefaultRulesText =
@@ -552,8 +566,7 @@ void Settings::Load() {
     v = 1;
     hotkeyWake = RegGetDword(L"HotkeyWake", v) ? v != 0 : true;
 
-    v = 1;
-    fdjEnabled = RegGetDword(L"FileDlgJump", v) ? v != 0 : true;
+    fdjEnabled = LoadFileDlgJumpEnabled();
 
     themeIdx = 0;
     if (RegGetDword(L"Theme", v)) themeIdx = (int)v;

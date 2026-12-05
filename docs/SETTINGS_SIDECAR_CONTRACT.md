@@ -24,7 +24,7 @@
 | R4 | **「回车 = 保存」是消息循环级别的全局拦截，不区分控件、不看 Shift 状态**。注释声称「规则编辑框多行会吞掉 Return」，但拦截发生在 `DispatchMessage` 之前，代码路径上并不成立。 | `src/main.cpp:7358-7363` | 待与产品确认预期。迁移时若照抄，多行编辑器无法用 Enter 换行；若改掉，是行为变更。建议 FLTK 侧只在非编辑器控件上绑 Enter。 |
 | R5 | **用 `X` 关窗口 = 不回退**。`WM_CLOSE` 直接 `DestroyWindow`，`WM_DESTROY` 只清 `g.hSettings` 和两个「武装」标志；实时预览对 `kThemes[]` 的**进程内改动不会被回滚**（只有点「取消」才用 `sTuneSaved` 回退）。`UpdateScale` 也会在比例变化时 `WM_CLOSE` 设置窗（685）。 | 6220-6227、6119-6170、672-686 | sidecar 化后「取消」变成显式动作；X 关闭时主进程内存里的 `kThemes` 是否要回滚，需产品定。当前语义：注册表干净、进程内存脏。 |
 | R6 | **`AntiGhost` 与设置窗自身强绑定，主进程完全无关**：它只给设置窗加/去 `WS_EX_COMPOSITED`。迁到 sidecar 后它退化为 sidecar 的内部渲染开关。 | 5961-5972、6148-6155、6259 | 可从主进程通知清单里剔除。但主进程 `g.antiGhost` 仍会被 `LoadSettings` 读（2814），保留字段无害。 |
-| R7 | **`fdjEnabled` 不需要重装钩子**：`fdj_init` 只在启动时装一次 WinEvent + CBT 钩子（7337、filedlg_jump.cpp:294-311），开关是**每次调用实时读注册表**（filedlg_jump.cpp:333-343，用于 `fdj_jump_to_folder`:351 / `fdj_sync_from_explorer`:414 / `src/main.cpp:2055`）。 | 同上 | sidecar 直接写 `FileDlgJump` 即生效，主进程无需动作（只有 UI 镜像 `g.fdjEnabled` 需要同步）。用户提示里那句「保存后生效」在别处，不在此。 |
+| R7 | **1.3.45 起 `fdjEnabled` 默认关闭，且保存时必须让主进程重装/卸载钩子**：`fdj_init` 现在只在开关打开时装 WinEvent + CBT 钩子（不再无条件加载 `filedlg_hook64.dll`，避免锁住安装目录）；`ReplaySettings()` 调 `fdj_apply_enabled()`，关掉即刻 `FreeLibrary`。开关仍是每次调用实时读注册表（`src/settings_model.cpp:LoadFileDlgJumpEnabled`）。 | `src/filedlg_jump.cpp:StartHooks/StopHooks/fdj_init/fdj_apply_enabled`、`src/main.cpp:ReplaySettings` | sidecar 写 `FileDlgJump` 后必须通知主进程走 `ReplaySettings`，否则开/关钩子不会即时生效。首次升级做一次性迁移强制写 0（`FileDlgJumpDefaultOffV1345`）。 |
 | R8 | **截图工具的 `captureExe` 路径只在启动时解析一次**；下载成功后只改 sidecar/主进程当前内存里的 `g.captureExe`。若下载按钮搬到 sidecar，主进程不会知道新文件已就位。 | 7239-7264（启动解析）、6182-6216（下载后 `g.captureExe = dest`） | 必须新增一条 `CaptureInstalled` 通知让主进程重跑解析，否则 `ss` 命令一直报「未找到 ScreenCapture.exe」。 |
 | R9 | **两个上限下拉存在「显示值 ≠ 存储值」的漂移**：`IDC_CMB_MAXENT` 只有 4 档（1000/5000/20000/50000），但 `LoadSettings` 允许 100..200000 的任意值；注册表若是 3000，下拉显示「1000 条」而保存仍写 3000。`WinCacheSec`（1..60 任意）、`LearnMaxEntries`（6 档 vs 10..100000）同问题。 | 5007-5017、6018-6021、5843 / 2864-2870、5185-5195、6101-6104 / 5316-5326、6025-6028、2885-2890 | FLTK 侧要么改成可编辑数字框，要么在载入时把非法值吸附到最近的档，否则 UI 说谎。 |
 | R10 | **编辑器的「注释/重复行在打开时就丢了」**：网页规则与启动/关闭组的编辑框初始文本是**重新序列化**的结果（`RulesToText`/`GroupsToText`），`#` 注释、空行、重复关键字行全部丢失；排除路径则保留用户原文（只加固定 2 行头注释）。 | 4905、4946、4960 vs 5069；序列化 2998-3002、3090-3101、3130-3137；解析丢注释 2982、3065、3119 | sidecar 要复刻这个不对称。若想改成「原文回显」，是行为变更，需评审。 |
@@ -50,7 +50,7 @@
 | `HotkeyMode` | REG_DWORD | 结果项快捷键方案 0=Alt+数字 / 1=Alt+字母 / 2=关闭；越界钳到 0 | 0 | `2784`，钳制 `2791`；用于 `HotkeyChar` `628-630`、`TryAltHotkey` `6279-6290` | `5813` |
 | `HotkeyLetters` | REG_DWORD | **兼容旧键，只读**：1→方案0，0→方案2；新代码从不写 | — | `2787`（仅当 `HotkeyMode` 缺失时作 fallback） | 无 |
 | `HotkeyWake` | REG_DWORD | 唤起快捷键总开关。**不在设置窗里**，只由托盘菜单切换 | 1 | `2795`；`WakeHookProc` `2668` | `2729`（`ToggleWakeHotkey`），设置窗不写 |
-| `FileDlgJump` | REG_DWORD | 文件对话框原地跳转开关（模块自己的键，语义同上） | 1（缺键即开） | `filedlg_jump.cpp:333`（**每次调用都读**），调用点 `351`/`414`、`main.cpp:2055`；打开设置窗时镜像进 `g.fdjEnabled`（`main.cpp:4703`） | `filedlg_jump.cpp:341`（`fdj_set_enabled`），由 `main.cpp:5858` 在保存时调用 |
+| `FileDlgJump` | REG_DWORD | 文件对话框原地跳转开关。**1.3.45 起默认 0（缺键即关）**，只在设置「常规」勾选后装钩子 DLL；升级时一次性强制写 0（`FileDlgJumpDefaultOffV1345=1` 作迁移标记） | 0（缺键即关） | `settings_model.cpp:LoadFileDlgJumpEnabled()`，`Settings::Load` / `fdj_enabled()` 共用；保存后 `ReplaySettings()` → `fdj_apply_enabled()` 即时装/卸 | `Settings::Save`（sidecar 写注册表）；旧 `fdj_set_enabled` 保留但不再由主流程调用 |
 
 ### 1.2 「主题」Tab
 
@@ -371,12 +371,12 @@ x https://x.com/search?q={q}
 | `CenterWake` | 无需任何重放：`Layout()` `1425` 每次唤醒现读 |
 | `Ctrl+Alt+G`（fdj 同步） | 固定注册（`7348`），不可配 |
 
-### G5 文件对话框跳转（`fdjEnabled`）—— **无需重装钩子**
+### G5 文件对话框跳转（`fdjEnabled`）—— **1.3.45 起默认关，改动需重装/卸载钩子**
 
-- 钩子安装是一次性的：`fdj_init(g.hwnd)` `main.cpp:7337` → `SetWinEventHook` ×2 + `SweepOldHookCopies` + `InstallHook64`（`filedlg_jump.cpp:253`，加载 `%LOCALAPPDATA%\Flowtary\hooks\filedlg_hook64_<版本>.dll` 版本化副本，`VersionedHookCopy` `183`）+ `StartAgent32`（`272`，启动 `filedlg_agent32.exe "<版本化 hook32 路径>"` 装 32 位钩子）。
-- 开关是**每次调用现读注册表**：`fdj_enabled()` `filedlg_jump.cpp:333`，用于 `351`/`414`，以及 `main.cpp:2055`。
-- 因此 sidecar 直接 `fdj_set_enabled()`（`339`，就是 `RegSetKeyValueW`）即可即时生效。主进程侧**唯一**要同步的是 UI 镜像 `g.fdjEnabled`（`main.cpp:409`）——它不参与逻辑判定。
-- 卸载只在退出：`fdj_uninit()` `7369`（含 `WM_DESTROY` 路径）。
+- 启动：`fdj_init(g.hwnd)` 先读 `fdj_enabled()`；关闭时**不装任何钩子、不加载 DLL**，避免 `filedlg_hook64.dll` 锁住安装目录导致删不掉。开启时才走 `StartHooks()`：`SetWinEventHook` ×2 + `SweepOldHookCopies` + `InstallHook64`（加载 `%LOCALAPPDATA%\Flowtary\hooks\filedlg_hook64_<版本>.dll` 版本化副本）+ `StartAgent32`（启动 `filedlg_agent32.exe "<版本化 hook32 路径>"`）。
+- 开关每次调用现读注册表：`ft::LoadFileDlgJumpEnabled()`（`settings_model.cpp`，主程序与 sidecar 共用；缺键=关，升级时一次性强制写 0）。
+- 设置保存后 `ReplaySettings()` 调 `fdj_apply_enabled()`：开→`StartHooks()`，关→`StopHooks()`（`UnhookWindowsHookEx` + `FreeLibrary` + 结束 agent32），**关闭后 DLL 立即可删除**，不用重启。
+- 退出仍走 `fdj_uninit()`（含 `WM_DESTROY` 路径），内部复用 `StopHooks()`，未装钩子时是空操作。
 - 32 位链路：`src/agent32.cpp`（76 行）+ `src/hookdlg.cpp`（238 行）注入 DLL；`hookdlg.cpp` 只被子类化对话框所在进程加载，与设置窗无交互 → **sidecar 不需要链接任何钩子代码**。
 
 ### G6 索引 / 缓存类
@@ -423,7 +423,7 @@ x https://x.com/search?q={q}
 | `HotkeyWakeChanged` | （仅托盘菜单，若未来进设置窗） | `ToggleWakeHotkey` 等价逻辑 |
 | `ClearWeights` / `ClearLearned` | 清空按钮 | 在主进程执行 `ClearClickWeights()` `3486` / `ClearLearned()` `3876`（**请求-应答**回新计数） |
 | `CaptureInstalled` | 下载成功 | 重跑 `7239-7264` 的解析 |
-| `FdjToggled` | FileDlgJump | 无动作（可选：同步 `g.fdjEnabled` 镜像） |
+| `FdjToggled` | FileDlgJump | 写注册表后让主进程走 `ReplaySettings()` → `fdj_apply_enabled()`（装/卸钩子；关时释放 DLL），并同步 `g.fdjEnabled` 镜像 |
 | 反向请求 `QueryStats` | sidecar 打开时 | 回 `weightCount`/`learnCount`/`excludePaths.size()`/`capture 状态`（R2） |
 
 ---

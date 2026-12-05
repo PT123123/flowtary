@@ -11,6 +11,7 @@
 // 失败一律静默：不弹窗、不阻塞，仅记录日志。
 //
 #include "filedlg_jump.h"
+#include "settings_model.h"
 #include "version.h"
 
 #include <shlobj.h>
@@ -99,6 +100,8 @@ static HHOOK       g_hhk64Msg = nullptr;     // 64 位 GetMsg 钩子句柄
 static PROCESS_INFORMATION g_agent32{};      // 32 位钩子安装助手
 static HWINEVENTHOOK g_weCreate = nullptr, g_weDestroy = nullptr, g_weForeground = nullptr;
 static CRITICAL_SECTION g_cs;
+static bool g_csReady = false;
+static bool g_hooksActive = false;   // 是否真的装了钩子/加载了 DLL（默认关时为 false）
 static std::vector<HWND> g_dialogs;
 
 static BOOL IsTracked(HWND h) {
@@ -291,11 +294,10 @@ static BOOL StartAgent32() {
 }
 
 // ---------------- 公共 API ----------------
-BOOL fdj_init(HWND hostWnd) {
-    g_hostWnd = hostWnd;
-    g_logFile = (GetEnvironmentVariableW(L"FLOW_FDJ_LOG", nullptr, 0) > 0);
-    InitializeCriticalSection(&g_cs);
-
+// 只有显式开启时才装钩子/加载 DLL：默认关闭时进程里不持有 filedlg_hook*.dll，
+// 安装目录里的 DLL 才能正常删除/覆盖。关闭设置时会走 StopHooks 立即释放。
+static BOOL StartHooks() {
+    if (g_hooksActive) return TRUE;
     g_weCreate = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, nullptr,
                                  WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     g_weForeground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
@@ -306,16 +308,18 @@ BOOL fdj_init(HWND hostWnd) {
     SweepOldHookCopies();
     InstallHook64();
     StartAgent32();
-    Log(L"fdj_init done (enabled=%d)", fdj_enabled());
+    g_hooksActive = TRUE;
+    Log(L"hooks started");
     return TRUE;
 }
 
-void fdj_uninit(void) {
+static void StopHooks() {
+    if (!g_hooksActive) return;
     if (g_weCreate) { UnhookWinEvent(g_weCreate); g_weCreate = nullptr; }
     if (g_weForeground) { UnhookWinEvent(g_weForeground); g_weForeground = nullptr; }
     if (g_hhk64) { UnhookWindowsHookEx(g_hhk64); g_hhk64 = nullptr; }
     if (g_hhk64Msg) { UnhookWindowsHookEx(g_hhk64Msg); g_hhk64Msg = nullptr; }
-    if (g_hMod64) { FreeLibrary(g_hMod64); g_hMod64 = nullptr; }
+    if (g_hMod64) { FreeLibrary(g_hMod64); g_hMod64 = nullptr; }   // 释放 DLL 文件锁
     if (g_agent32.hProcess) {
         // 通知 32 位助手退出（它有一个隐藏窗口，发 WM_CLOSE）
         if (HWND w = FindWindowW(FDJ_AGENT32_CLASS, nullptr)) PostMessageW(w, WM_CLOSE, 0, 0);
@@ -326,15 +330,38 @@ void fdj_uninit(void) {
         g_agent32 = PROCESS_INFORMATION{};
     }
     EnterCriticalSection(&g_cs); g_dialogs.clear(); LeaveCriticalSection(&g_cs);
-    DeleteCriticalSection(&g_cs);
+    g_lastActive = nullptr;
+    g_hooksActive = FALSE;
+    Log(L"hooks stopped (DLL unlocked)");
+}
+
+BOOL fdj_init(HWND hostWnd) {
+    g_hostWnd = hostWnd;
+    g_logFile = (GetEnvironmentVariableW(L"FLOW_FDJ_LOG", nullptr, 0) > 0);
+    if (!g_csReady) { InitializeCriticalSection(&g_cs); g_csReady = true; }
+    if (!fdj_enabled()) {
+        Log(L"disabled by setting; no hooks/DLL loaded");
+        return TRUE;
+    }
+    return StartHooks();
+}
+
+// 设置保存后由主进程调用：按当前开关装/卸钩子，关闭时立刻释放 DLL。
+void fdj_apply_enabled(void) {
+    if (!g_csReady) return;   // fdj_init 尚未调用（退出阶段）
+    const BOOL on = fdj_enabled();
+    if (on && !g_hooksActive) StartHooks();
+    else if (!on && g_hooksActive) StopHooks();
+}
+
+void fdj_uninit(void) {
+    StopHooks();
+    if (g_csReady) { DeleteCriticalSection(&g_cs); g_csReady = false; }
     Log(L"fdj_uninit done");
 }
 
 BOOL fdj_enabled(void) {
-    DWORD v = 1, cb = sizeof(v);
-    if (RegGetValueW(HKEY_CURRENT_USER, FDJ_REG_KEY, FDJ_REG_VAL, RRF_RT_REG_DWORD, nullptr, &v, &cb) == ERROR_SUCCESS)
-        return v ? TRUE : FALSE;
-    return TRUE;  // 默认开
+    return ft::LoadFileDlgJumpEnabled() ? TRUE : FALSE;   // 缺省关，设置里勾选才开
 }
 void fdj_set_enabled(BOOL on) {
     DWORD v = on ? 1 : 0;
