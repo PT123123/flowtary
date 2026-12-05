@@ -19,6 +19,7 @@
 #include <atomic>
 #include "search_policy.h"
 #include "df_search.h"  // d/f 搜索后端：已有 Windows Search 索引查询
+#include "everything_client.h"  // Everything SDK 兜底（仅自建索引不可用时）
 #include "indexer_client.h"
 #include "app_ver.h"    // 「<应用名>-<版本号>」发布目录解析（结果排序把最新版抬到前面）
 #include "app_catalog.h"
@@ -1168,6 +1169,7 @@ static std::wstring PendingLayerText() {
     switch (g.searchRoute) {
         case ft::search::Route::FlowtaryIndex: return L"Flowtary 索引未回";
         case ft::search::Route::WorkshopCatalog: return L"workshop 目录未回";
+        case ft::search::Route::Everything: return L"Everything 未回";
         default: return L"Windows Search 未回";
     }
 }
@@ -1308,6 +1310,9 @@ static void DfWsWorker(DWORD gen, const df::Query& q, ft::search::Route route) {
     if (route == ft::search::Route::FlowtaryIndex) {
         result = df::FlowtaryIndexQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
         if (result >= 0) appendWorkshop();
+    } else if (route == ft::search::Route::Everything) {
+        result = df::EverythingQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
+        if (result >= 0) appendWorkshop();
     } else if (route == ft::search::Route::WorkshopCatalog) {
         result = df::WorkshopCatalogQuery(q, reply->hits);
     } else {
@@ -1434,12 +1439,25 @@ static void StartDfSearch() {
 
     g.dfWsFailed = false;
     g.dfBaseRows.clear();
-    g.searchRoute = ft::search::SelectRoute(g.dfBackend, df::FlowtaryIndexAvailable(), df::WorkshopCatalogAvailable());
+    // Everything 只在自建索引不可用时兜底：把它放在 SelectRoute 的最后一位，
+    // 且探测本身不拉起进程、不建索引（只检查 SDK DLL + 用户会话 IPC 窗口）。
+    g.searchRoute = ft::search::SelectRoute(g.dfBackend, df::FlowtaryIndexAvailable(),
+                                            df::WorkshopCatalogAvailable(), df::EverythingAvailable());
     if (g.searchRoute == ft::search::Route::WindowsSearch ||
         g.searchRoute == ft::search::Route::WindowsSearchOnly) {
         StartWindowsSearch(g.searchRoute);
     } else if (g.searchRoute == ft::search::Route::FlowtaryIndex) {
         StartFlowtaryIndexSearch();
+    } else if (g.searchRoute == ft::search::Route::Everything) {
+        g.searchRoute = ft::search::Route::Everything;
+        g.dfWsDone = false;
+        g.dfWsFailed = false;
+        g.dfBaseRows.clear();
+        ArmHistoryClock(L"EV");
+        if (!WsEnqueue(g.dfGen.load(), g.dfQuery, ft::search::Route::Everything)) {
+            g.dfWsDone = g.dfWsFailed = true;
+            RenderDfResults();
+        }
     } else if (g.searchRoute == ft::search::Route::WorkshopCatalog) {
         g.dfWsDone = false;
         g.dfWsFailed = false;
@@ -1558,9 +1576,9 @@ static void RenderDfResults() {
     RerankDfByWeight();
     NoteHistoryFirstPaint();
     if (g.items.empty()) {
-        if (!g.dfWsDone) AddHint(g.searchRoute == ft::search::Route::FlowtaryIndex ? L"正在查询 Flowtary 索引…" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"正在查询 C:\\workshop 应用…" : L"正在查询 Windows Search…");
-        else if (g.dfWsFailed) AddHint(g.searchRoute == ft::search::Route::WorkshopCatalog ? L"C:\\workshop 目录索引查询失败" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"Flowtary 索引查询失败；未启动文件扫描" : L"Windows Search 不可用；未启动文件扫描");
-        else AddHint(g.searchRoute == ft::search::Route::WorkshopCatalog ? L"无结果（C:\\workshop 应用）" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"无结果（Flowtary 索引）" : L"无结果（仅搜索 Windows Search 已索引的位置）");
+        if (!g.dfWsDone) AddHint(g.searchRoute == ft::search::Route::FlowtaryIndex ? L"正在查询 Flowtary 索引…" : g.searchRoute == ft::search::Route::Everything ? L"正在查询 Everything…" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"正在查询 C:\\workshop 应用…" : L"正在查询 Windows Search…");
+        else if (g.dfWsFailed) AddHint(g.searchRoute == ft::search::Route::Everything ? L"Everything 查询失败；请确认客户端已启动" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"C:\\workshop 目录索引查询失败" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"Flowtary 索引查询失败；未启动文件扫描" : L"Windows Search 不可用；未启动文件扫描");
+        else AddHint(g.searchRoute == ft::search::Route::Everything ? L"无结果（Everything 索引）" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"无结果（C:\\workshop 应用）" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"无结果（Flowtary 索引）" : L"无结果（仅搜索 Windows Search 已索引的位置）");
     }
     if (g.dfWsDone) {
         g.qMissed.clear();

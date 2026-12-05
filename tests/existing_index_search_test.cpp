@@ -12,6 +12,10 @@ int main() {
     using namespace ft::search;
     Check(SelectRoute(0, true) == Route::FlowtaryIndex, "automatic prefers an available Flowtary snapshot");
     Check(SelectRoute(0, false) == Route::WindowsSearch, "automatic uses SystemIndex until a Flowtary snapshot exists");
+    // Everything 是兜底：仅当自建索引不可用时启用，且优先于 Windows Search。
+    Check(SelectRoute(0, true, false, true) == Route::FlowtaryIndex, "Flowtary snapshot still wins over Everything");
+    Check(SelectRoute(0, false, false, true) == Route::Everything, "Everything used only when Flowtary snapshot absent");
+    Check(SelectRoute(1, false, false, true) == Route::Everything, "explicit Flowtary mode falls back to Everything before unavailable");
     Check(SelectRoute(1, true) == Route::FlowtaryIndex, "explicit Flowtary snapshot");
     Check(SelectRoute(1, false) == Route::Unavailable, "missing explicit Flowtary snapshot reports unavailable");
     Check(SelectRoute(2, true) == Route::WindowsSearchOnly && SelectRoute(2, false) == Route::WindowsSearchOnly,

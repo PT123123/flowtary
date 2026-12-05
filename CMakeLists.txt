@@ -108,6 +108,7 @@ else()
     src/settings_model.cpp
     src/search_history.cpp
     src/df_search.cpp
+    src/everything_client.cpp
     src/indexer_client.cpp
     src/workshop_catalog.cpp
     src/flowtary.rc
@@ -120,6 +121,13 @@ else()
   set_source_files_properties(src/flowtary.ico PROPERTIES HEADER_FILE_ONLY TRUE)
   set_target_properties(flowtary PROPERTIES OUTPUT_NAME flowtary)
   target_link_libraries(flowtary PRIVATE ${FLOWTARY_LIBS})
+  # Everything SDK DLL 随包分发：Everything 1.4 的 SDK DLL 单独发放，安装目录里没有。
+  # 动态加载（LoadLibraryEx），没装 Everything 时只是兜底不可用，不会启动失败。
+  add_custom_command(TARGET flowtary POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${CMAKE_CURRENT_SOURCE_DIR}/vendor/everything/Everything64.dll"
+      "$<TARGET_FILE_DIR:flowtary>/Everything64.dll"
+    VERBATIM)
   if(FLOWTARY_EXPERIMENTAL_INDEXER)
     add_dependencies(flowtary flowtary-indexer-experimental)
   endif()
@@ -147,6 +155,11 @@ else()
   add_executable(path_ellipsis_probe tools/path_ellipsis_probe.cpp)
   set_target_properties(path_ellipsis_probe PROPERTIES OUTPUT_NAME path_ellipsis_probe)
   target_link_libraries(path_ellipsis_probe PRIVATE gdi32 user32 shell32)
+
+  # Everything SDK 兜底通道手动验证（需要用户会话里有 Everything 客户端窗口）
+  add_executable(everything_client_test tests/everything_client_test.cpp src/everything_client.cpp)
+  set_target_properties(everything_client_test PROPERTIES OUTPUT_NAME everything_client_test)
+  target_include_directories(everything_client_test PRIVATE src)
 
   # d/f 搜索后端诊断工具（仅查询已有 Windows Search 索引）
   # （df_search 只按文件名/路径文本匹配）
