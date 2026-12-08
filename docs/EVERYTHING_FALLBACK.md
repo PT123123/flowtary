@@ -118,3 +118,31 @@ Everything **不是**重新成为主后端，只是在 Flowtary 自建索引尚�
 ## 后续
 
 自建索引一旦能产出有效 `index-C.fti`，`SelectRoute` 会自然回到 `FlowtaryIndex`，Everything 通道自动退场，无需改 UI 或查询链路。是否移除这个兜底，等自建索引通过 `INDEXER_HOST_VALIDATION.md` 的整机门槛后再评估。
+
+## 2026-12-08：自建索引换成 WinRust `rs --serve`（1.3.47）
+
+`Route::FlowtaryIndex` 现在优先查 WinRust rust-search 的 SYSTEM 管道 `\.\pipe\rs-search-C`（`src/rs_search_client.cpp`），旧 GoZ 快照客户端保留为第二选择；管道不在或查询是路径片段时仍会回退。Everything 的优先级与交互完全没变：
+
+- 自建索引（rs 管道 / GoZ 快照）可用 → 不探测也不走 Everything；
+- 自建索引不可用 → `Route::Everything` 兜底照旧；
+- 自建索引可用但无结果 → 仍然显示「回车：用 Everything 搜索」动作行。
+
+因此 `EVERYTHING_FALLBACK.md` 上面记录的路由、探活与 `-s` 窗口兜底继续有效；只是「自建索引」这一格的实现从 GoZ 快照换成了 rs 管道。测量与安装记录见 `SEARCH_REFACTOR_TODO.md` 阶段 C。
+
+## 2026-12-09（1.3.49）：剥离 SDK 依赖，Everything 只剩「按需打开窗口」
+
+自建索引（`rs-search` 管道 / GoZ 快照）已经稳定承担 d/f 主查询后，Flowtary 把 Everything 从"后端"降为"外部动作"：
+
+- **删掉** `Everything64.dll` 动态加载、`EverythingAvailable()`、`EverythingQuery()`、`src/main.cpp` 里的 `Route::Everything` 查询分支和 SDK 探活；CMake 不再随包复制 DLL，`SelectRoute` 也不再接受/返回 Everything。
+- **保留** `EverythingInstalled()`（注册表/Program Files 探测）和 `LaunchEverythingSearch()`：无结果时仍显示「回车：用 Everything 搜索「词」」动作行，回车/点击只做 `Everything.exe -s <词>`，结果在 Everything 自己的窗口里看。
+- **不再要求**用户会话里常驻 Everything 客户端；因此不需要为 Flowtary 的兜底常驻一个 300 MB 级的进程。动作行是手动、按需的，关掉窗口后它的内存由用户自己决定是否保留。
+- **Windows Search 未动**，仍是自建索引不可用时的自动后端；`DfBackend=2`（仅 Windows Search）行为不变。
+
+内存对照（本机实测）：
+
+| 状态 | Everything 用户客户端 | rs.exe（SYSTEM） |
+| :--- | :--- | :--- |
+| 剥离前（`-startup` 常驻、无窗口） | 工作集 290.6 MB / 私有 317.6 MB | 工作集 ~209 MB |
+| 剥离后（客户端退出、只有动作行） | 0（需要时手动启动） | 工作集 ~209 MB |
+
+剥离后 Flowtary 的自动路由只有：自建索引 > Windows Search；Everything 动作行仅在无结果时出现。要恢复 SDK 兜底，需要把 `everything_client.{h,cpp}` 的 SDK 段、`Route::Everything` 自动分支、CMake DLL 复制和对应测试一起加回。

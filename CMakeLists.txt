@@ -110,6 +110,7 @@ else()
     src/df_search.cpp
     src/everything_client.cpp
     src/indexer_client.cpp
+    src/rs_search_client.cpp
     src/workshop_catalog.cpp
     src/flowtary.rc
     src/flowtary.ico)
@@ -121,13 +122,8 @@ else()
   set_source_files_properties(src/flowtary.ico PROPERTIES HEADER_FILE_ONLY TRUE)
   set_target_properties(flowtary PROPERTIES OUTPUT_NAME flowtary)
   target_link_libraries(flowtary PRIVATE ${FLOWTARY_LIBS})
-  # Everything SDK DLL 随包分发：Everything 1.4 的 SDK DLL 单独发放，安装目录里没有。
-  # 动态加载（LoadLibraryEx），没装 Everything 时只是兜底不可用，不会启动失败。
-  add_custom_command(TARGET flowtary POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-      "${CMAKE_CURRENT_SOURCE_DIR}/vendor/everything/Everything64.dll"
-      "$<TARGET_FILE_DIR:flowtary>/Everything64.dll"
-    VERBATIM)
+  # 2026-12-09：Everything SDK/DLL 依赖已剥离。Flowtary 只在用户按「用 Everything
+  # 搜索」时 ShellExecute Everything.exe -s，不再随包分发 Everything64.dll。
   if(FLOWTARY_EXPERIMENTAL_INDEXER)
     add_dependencies(flowtary flowtary-indexer-experimental)
   endif()
@@ -169,6 +165,18 @@ else()
   target_include_directories(wsquery PRIVATE src)
   target_link_libraries(wsquery PRIVATE ole32 shell32 uuid)
 
+  # rs-search 管道手工冒烟（只查询；服务由 rs --install 注册）
+  add_executable(rsquery tools/rsquery.cpp src/rs_search_client.cpp)
+  set_target_properties(rsquery PROPERTIES OUTPUT_NAME rsquery)
+  target_include_directories(rsquery PRIVATE src)
+  target_link_libraries(rsquery PRIVATE shell32)
+
+  # 无键盘 GUI 冒烟：把输入文本直接投进 Slint 桥请求环（需 flowtary.exe 已启动）
+  add_executable(slint_text_probe tools/slint_text_probe.cpp)
+  set_target_properties(slint_text_probe PROPERTIES OUTPUT_NAME slint_text_probe)
+  target_include_directories(slint_text_probe PRIVATE src)
+  target_link_libraries(slint_text_probe PRIVATE user32)
+
   # 兼容旧启动命令：独立索引已移除，此程序只提示并退出
   add_executable(flowtary-search tools/ft_search_main.cpp)
   set_target_properties(flowtary-search PROPERTIES OUTPUT_NAME flowtary-search)
@@ -198,6 +206,12 @@ else()
     target_compile_definitions(indexer_client_test PRIVATE FLOWTARY_TEST_SNAPSHOT_OVERRIDE=1)
     add_test(NAME indexer_client COMMAND indexer_client_test)
     set_tests_properties(indexer_client PROPERTIES TIMEOUT 10)
+    # rs-search 管道协议：用测试自建管道验证 UTF-8、folder/file 过滤与排除词。
+    add_executable(rs_search_client_test tests/rs_search_client_test.cpp src/rs_search_client.cpp)
+    target_include_directories(rs_search_client_test PRIVATE src)
+    target_compile_definitions(rs_search_client_test PRIVATE FLOWTARY_TEST_RS_PIPE=1)
+    add_test(NAME rs_search_client COMMAND rs_search_client_test)
+    set_tests_properties(rs_search_client PROPERTIES TIMEOUT 20)
     add_executable(existing_index_ui_test tests/existing_index_ui_test.cpp
       src/filedlg_jump.cpp src/settings_model.cpp src/search_history.cpp)
     target_include_directories(existing_index_ui_test PRIVATE src)

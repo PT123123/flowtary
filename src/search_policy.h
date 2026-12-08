@@ -8,16 +8,14 @@
 #include "app_ver.h"
 namespace ft::search {
 // Registry values 0 and 1 preserve existing preferences; 2 selects Windows Search only.
-// Everything 是兜底：只有自建 Flowtary 索引不可用时才走它（用户明确要求优先级）。
+// Everything 只在用户手动按「用 Everything 搜索」动作行时进入（Route::Everything 仅作
+// 该动作的状态标记），SelectRoute 永远不会自动选它；自建索引缺失时直接回 Windows Search。
 enum class Route { Unavailable, WindowsSearch, WindowsSearchOnly, FlowtaryIndex, WorkshopCatalog, Everything };
-inline Route SelectRoute(int preference, bool flowtaryAvailable, bool workshopAvailable = false,
-                         bool everythingAvailable = false) {
+inline Route SelectRoute(int preference, bool flowtaryAvailable, bool workshopAvailable = false) {
     if (preference == 2) return Route::WindowsSearchOnly;
     if (preference == 1) return flowtaryAvailable ? Route::FlowtaryIndex
-        : (workshopAvailable ? Route::WorkshopCatalog
-        : (everythingAvailable ? Route::Everything : Route::Unavailable));
+        : (workshopAvailable ? Route::WorkshopCatalog : Route::Unavailable);
     if (flowtaryAvailable) return Route::FlowtaryIndex;
-    if (everythingAvailable) return Route::Everything;
     return Route::WindowsSearch;
 }
 // A slash in an f/d query means the user supplied a path fragment. The Flowtary

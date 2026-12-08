@@ -231,8 +231,15 @@ impl Recorder {
                 }
                 let mut sample = sampler.sample(phase).map_err(stop_on_error)?;
                 if let Some((budget, cancel)) = &guard {
+                    // The first sample is the reference point, not a growth
+                    // violation: rate counters (CPU/disk/paging) are still
+                    // unavailable there, and counting it would spend one of
+                    // the three consecutive-violation slots for free.
+                    let is_baseline = baseline.is_none();
                     let base = baseline.get_or_insert_with(|| sample.clone());
-                    sample.guard_violations = crate::policy::growth_violations(budget, base, &sample);
+                    if !is_baseline {
+                        sample.guard_violations = crate::policy::growth_violations(budget, base, &sample);
+                    }
                     // Boundary bursts do not constitute seconds of sustained growth.
                     let mut rapid_trip=false;
                     if last_guard_at.is_none_or(|t|sample.elapsed_s-t>=interval.as_secs_f64()*0.9) {

@@ -1,29 +1,21 @@
 #pragma once
-// everything_client.h — Everything 1.4 SDK 查询封装（动态加载 Everything64.dll）。
+// everything_client.h — Everything 的「按需打开搜索窗口」入口（不再链接 SDK）。
 //
-// 只在 Flowtary 自建索引不可用时作为兜底后端：走 Everything 已建好的 NTFS/USN 索引，
-// 不建索引、不枚举目录、不启动外部进程（客户端窗口必须已在用户会话里存在）。
-// SDK 是全局状态（SetSearch/Query 无每查询参数），所有导出调用都在本模块内部互斥。
+// 2026-12-09：Flowtary 剥掉了 Everything64.dll 依赖。自建索引（rs 管道 /
+// GoZ 快照）是唯一自动后端；Everything 只在用户明确按「用 Everything 搜索」
+// 时以 `Everything.exe -s <词>` 打开它自己的窗口，Flowtary 不加载 SDK、
+// 不依赖用户会话里常驻的 Everything 客户端，也不把结果读回列表。
 #include "df_search.h"
 
+#include <string>
+
 namespace df {
-// 本机是否装了 Everything.exe（用于决定要不要给「无结果 → 用 Everything 搜索」入口）。
+// 本机是否装了 Everything.exe（用于决定要不要给「用 Everything 搜索」动作行）。
 bool EverythingInstalled();
 
-// 探测 SDK 是否可用：DLL 能加载 + 导出齐全 + Everything 客户端 IPC 窗口在当前会话可见。
-// 只有 SYSTEM 服务在 Session 0 跑、没有用户会话客户端时返回 false（SDK 会报 INVALIDCALL）。
-bool EverythingAvailable();
-
-// 查询 Everything 索引。q.isFile=false → folder: 限定；excludes → ! 前缀；
-// pathMode=true 时把整词按路径文本交给 Everything（它默认就匹配全路径）。
-// 返回命中数；-1 = SDK/IPC 不可用（调用方据此回退其它后端）。
-int EverythingQuery(const Query& q, bool pathMode, std::vector<Hit>& out);
-
-// 把 d/f 的结构化查询转成 Everything 原生搜索文本（folder:/! 规则同上）。
+// 把 d/f 的结构化查询转成 Everything 原生搜索文本（folder:/file:/! 规则）。
 std::wstring EverythingSearchText(const Query& q, bool pathMode);
 
-// 打开 Everything 搜索窗口并把文本填进搜索框（-s）。
-// 这一步本身就是「用户会话客户端」：窗口一出来 IPC 也就可用了，后续 d/f 可直接在
-// Flowtary 内走 SDK。窗口可见 = 用户能立刻确认它真的起来了。
+// 打开 Everything 搜索窗口并把文本填进搜索框（-s）。窗口可见即确认。
 bool LaunchEverythingSearch(const std::wstring& text);
 } // namespace df

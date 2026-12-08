@@ -21,6 +21,7 @@
 #include "df_search.h"  // d/f 搜索后端：已有 Windows Search 索引查询
 #include "everything_client.h"  // Everything SDK 兜底（仅自建索引不可用时）
 #include "indexer_client.h"
+#include "rs_search_client.h"  // WinRust rust-search 管道（自建全盘索引优先）
 #include "app_ver.h"    // 「<应用名>-<版本号>」发布目录解析（结果排序把最新版抬到前面）
 #include "app_catalog.h"
 #include "app_icons.h"
@@ -1314,10 +1315,11 @@ static void DfWsWorker(DWORD gen, const df::Query& q, ft::search::Route route) {
         if (result < 0 && workshopResult >= 0) result = workshopResult;
     };
     if (route == ft::search::Route::FlowtaryIndex) {
-        result = df::FlowtaryIndexQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
-        if (result >= 0) appendWorkshop();
-    } else if (route == ft::search::Route::Everything) {
-        result = df::EverythingQuery(q, ft::search::HasExplicitPath(q.words), reply->hits);
+        // 自建全盘索引优先：rs-search 的 SYSTEM 服务在就查它；管道不在、
+        // 或查询是路径片段（rs 只匹配文件名）时回退到旧 GoZ 快照客户端。
+        const bool pathMode = ft::search::HasExplicitPath(q.words);
+        result = df::RsSearchQuery(q, pathMode, reply->hits);
+        if (result < 0) result = df::FlowtaryIndexQuery(q, pathMode, reply->hits);
         if (result >= 0) appendWorkshop();
     } else if (route == ft::search::Route::WorkshopCatalog) {
         result = df::WorkshopCatalogQuery(q, reply->hits);
@@ -1445,33 +1447,14 @@ static void StartWindowsSearch(ft::search::Route route) {
 }
 
 // 「用 Everything 搜索」动作行被回车/点击触发。
-// 用户实测：当前后端可能要等十几秒才空手而归，而 Everything 自己的窗口秒出。
-// 所以这里不再有任何等待：
-//   - SDK 已就绪（用户会话客户端在跑）→ 走 SDK，在 Flowtary 内出结果；
-//   - 否则立刻 ShellExecute Everything.exe -s <词> 打开它的搜索窗口。窗口可见本身就是
-//     「真的启动了」的确认，而且它同时注册了 IPC，之后的 d/f 会自动走 SDK。
+// Flowtary 已剥离 SDK/DLL 依赖：这里只 ShellExecute Everything.exe -s <词>
+// 打开它自己的搜索窗口，不读回结果、不要求用户会话里常驻 Everything 客户端。
 static bool StartEverythingFallbackSearch() {
     if (g.mode != Mode::Files || g.dfQuery.words.empty()) return false;
     ++g.dfGen;   // 取消仍在慢跑的 Windows Search
-    g.searchRoute = ft::search::Route::Everything;
-    g.dfFastRoute = true;   // 用户明确选了快通道：后续按键用短防抖
+    g.searchRoute = ft::search::Route::Everything;   // 仅动作状态，不再自动路由
     g.dfWsFailed = false;
     g.dfBaseRows.clear();
-
-    if (df::EverythingAvailable()) {
-        g.dfWsDone = false;
-        g.evGuiFallback = false;
-        g.items.clear();
-        AddHint(L"正在查询 Everything…");
-        g.sel = 0;
-        ArmHistoryClock(L"EV");
-        LayoutAndRepaint();
-        if (!WsEnqueue(g.dfGen.load(), g.dfQuery, ft::search::Route::Everything)) {
-            g.dfWsDone = g.dfWsFailed = true;
-            RenderDfResults();
-        }
-        return true;
-    }
 
     const std::wstring text = df::EverythingSearchText(
         g.dfQuery, ft::search::HasExplicitPath(g.dfQuery.words));
@@ -1494,26 +1477,19 @@ static void StartDfSearch() {
     g.dfWsFailed = false;
     g.evGuiFallback = false;
     g.dfBaseRows.clear();
-    // Everything 只在自建索引不可用时兜底：把它放在 SelectRoute 的最后一位，
-    // 且探测本身不拉起进程、不建索引（只检查 SDK DLL + 用户会话 IPC 窗口）。
-    g.searchRoute = ft::search::SelectRoute(g.dfBackend, df::FlowtaryIndexAvailable(),
-                                            df::WorkshopCatalogAvailable(), df::EverythingAvailable());
-    g.dfFastRoute = (g.searchRoute == ft::search::Route::Everything);
+    // 自动路由只有自建索引 / workshop / Windows Search 三种；Everything 已从
+    // SelectRoute 移除（SDK 依赖也剥掉了），只在无结果动作行里按需打开它的窗口。
+    // rs-search 的 SYSTEM 管道与旧 GoZ 快照都算「自建索引」。
+    const bool rsAvailable = df::RsSearchAvailable();
+    const bool flowtaryAvailable = df::FlowtaryIndexAvailable() || rsAvailable;
+    g.searchRoute = ft::search::SelectRoute(g.dfBackend, flowtaryAvailable,
+                                            df::WorkshopCatalogAvailable());
+    g.dfFastRoute = (g.searchRoute == ft::search::Route::FlowtaryIndex && rsAvailable);
     if (g.searchRoute == ft::search::Route::WindowsSearch ||
         g.searchRoute == ft::search::Route::WindowsSearchOnly) {
         StartWindowsSearch(g.searchRoute);
     } else if (g.searchRoute == ft::search::Route::FlowtaryIndex) {
         StartFlowtaryIndexSearch();
-    } else if (g.searchRoute == ft::search::Route::Everything) {
-        g.searchRoute = ft::search::Route::Everything;
-        g.dfWsDone = false;
-        g.dfWsFailed = false;
-        g.dfBaseRows.clear();
-        ArmHistoryClock(L"EV");
-        if (!WsEnqueue(g.dfGen.load(), g.dfQuery, ft::search::Route::Everything)) {
-            g.dfWsDone = g.dfWsFailed = true;
-            RenderDfResults();
-        }
     } else if (g.searchRoute == ft::search::Route::WorkshopCatalog) {
         g.dfWsDone = false;
         g.dfWsFailed = false;
@@ -1632,11 +1608,11 @@ static void RenderDfResults() {
     RerankDfByWeight();
     NoteHistoryFirstPaint();
     if (g.items.empty()) {
-        if (!g.dfWsDone) AddHint(g.searchRoute == ft::search::Route::FlowtaryIndex ? L"正在查询 Flowtary 索引…" : g.searchRoute == ft::search::Route::Everything ? L"正在查询 Everything…" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"正在查询 C:\\workshop 应用…" : L"正在查询 Windows Search…");
+        if (!g.dfWsDone) AddHint(g.searchRoute == ft::search::Route::FlowtaryIndex ? L"正在查询 Flowtary 索引…" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"正在查询 C:\\workshop 应用…" : L"正在查询 Windows Search…");
         else if (g.searchRoute == ft::search::Route::Everything && g.evGuiFallback)
-            AddHint(L"已在 Everything 搜索窗口打开（客户端 IPC 暂不可用）");
-        else if (g.dfWsFailed) AddHint(g.searchRoute == ft::search::Route::Everything ? L"Everything 查询失败；请确认客户端已启动" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"C:\\workshop 目录索引查询失败" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"Flowtary 索引查询失败；未启动文件扫描" : L"Windows Search 不可用；未启动文件扫描");
-        else AddHint(g.searchRoute == ft::search::Route::Everything ? L"无结果（Everything 索引）" : g.searchRoute == ft::search::Route::WorkshopCatalog ? L"无结果（C:\\workshop 应用）" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"无结果（Flowtary 索引）" : L"无结果（仅搜索 Windows Search 已索引的位置）");
+            AddHint(L"已在 Everything 搜索窗口打开（结果见该窗口）");
+        else if (g.dfWsFailed) AddHint(g.searchRoute == ft::search::Route::WorkshopCatalog ? L"C:\\workshop 目录索引查询失败" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"Flowtary 索引查询失败；未启动文件扫描" : L"Windows Search 不可用；未启动文件扫描");
+        else AddHint(g.searchRoute == ft::search::Route::WorkshopCatalog ? L"无结果（C:\\workshop 应用）" : g.searchRoute == ft::search::Route::FlowtaryIndex ? L"无结果（Flowtary 索引）" : L"无结果（仅搜索 Windows Search 已索引的位置）");
 
         // 一条可回车的动作行：走 Everything 通道（用户明确要求的交互）。
         // 关键：不再等当前后端跑完才显示——慢索引可能要十几秒，用户等不起。
@@ -1653,8 +1629,7 @@ static void RenderDfResults() {
             Row r;
             r.kind = Row::Everything;
             r.title = L"回车：用 Everything 搜索「" + term + L"」";
-            r.sub = df::EverythingAvailable() ? L"当前索引无结果 · 在 Flowtary 中出结果"
-                                              : L"立即打开 Everything 搜索窗口（秒出）";
+            r.sub = L"打开 Everything 自己的搜索窗口（不占常驻内存）";
             g.items.push_back(std::move(r));
         }
     }

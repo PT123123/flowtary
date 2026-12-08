@@ -630,3 +630,13 @@ Run 32 输出：guest `logs/indexer/windows-sandbox-probe/indexer-vm-run-32/`（
 - C: 权限探针（提权，`logs/indexer/host-C-mft-privilege-fix-20261115-01/`，二进制 SHA256 ED55BCC2…）：在 `for_test` 开卷前补调 `enable_volume_privileges()` 后，`$MFT` 流打开仍 error 5、OpenFileById 仍 error 5、QUERY_FILE_LAYOUT 仍 error 50；`FSCTL_GET_NTFS_FILE_RECORD` 成功读出含 2 个硬链接名的 FILE 记录。结论：error 5 非缺备份权限（该判断已撤回），C: 第三方安全 minifilter（sysdiag/lrtp/LnvMSRIO 等）疑似拦截批量 $MFT/QUERY_FILE_LAYOUT；逐 FRN MFT 记录读可用。
 - 真卷 VHD 验证（`logs/indexer/host-vhd-pure-mft-20261115-01/`，`-VerifyInitialResume` 生产纯 MFT 路径）：exit 0、completed；初建查 flowtary exe 返回 3 名（含跨目录硬链接 alias），断点续建/USN 监听/增删改/回放/硬链接审计全过。io：hardlink_name_requests=0、file_record_requests=259、directory_handles_opened=0、directory_batch_requests=0。Rust 离线 48 项通过。
 - 本轮仅打开授权测试 VHD 与 C: 单记录探针，未做 C 卷全量采集；native_host_violations 门槛未放宽（非分页池仍略超）。
+
+## 2026-12-08：再次重启后的基线 + 24 批 USN 游标实跑
+
+机器于 2026-12-08 22:22 重启，23:22–23:32 实跑阶段 A 探针（`logs/indexer/usn-cursor-20261208-232243/`，二进制 SHA-256 `9B91FD8A…`）。这一轮把「重启后基线」与「分批卷级枚举的资源曲线」放在同一窗口里。
+
+**重启后绝对基线**（探针第 1 批 `baseline` 样本）：System 句柄 **10,879**（门槛 ≤100,000）、非分页池 **0.86 GiB**（门槛 ≤2 GiB）、分页池 **1.19 GiB**（门槛 ≤4 GiB）。11-15 记录的唯一越线项（非分页池 2.22 GiB）在重启后消失，本轮六项门槛全部通过；因此 11-15 的越线判断按「重启前累积的背景内核池」处理，不放宽门槛。
+
+**分批实跑**：24 批 × 4 页，共 **229,512** 条记录，游标 0 → 232,960，未到卷尾，`stop_reason=batch-limit`，资源守卫未触发。跨批首/末样本：System 句柄 **−40**，非分页池 **+4.34 MiB**，`review_resource_trend=false`。逐批看：句柄 10,700–10,940 横盘；非分页池 853–884 MiB 震荡无斜率；分页池 1.196 → 1.232 GiB（+36 MiB / 10 分钟，含后台活动与文件缓存）。
+
+结论只覆盖 `FSCTL_ENUM_USN_DATA` 卷级批量元数据：本机可以按 4 页/批、进程间退出的节奏长期推进，没有观察到内核池/句柄随记录数增长。它不验证 WinRust `rs --serve` 的常驻索引内存（见 `SEARCH_REFACTOR_TODO.md` 阶段 C：约 213 MB 工作集），也不替代生产整机验收。

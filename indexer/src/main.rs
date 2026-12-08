@@ -10,6 +10,7 @@ mod mft_names;
 mod owner;
 mod service;
 mod reloader;
+mod rs_core;
 use anyhow::{Context, Result};
 use collector::MetadataSource;
 use std::{collections::HashMap, path::PathBuf, time::{Duration, Instant}};
@@ -38,6 +39,7 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("serve-rs") => rs_core::serve_cli(&args)?,
         Some("metrics") => {
             let output = PathBuf::from(flag(&args, "--output", "resource-samples.jsonl"));
             let seconds: u64 = flag(&args, "--seconds", "10").parse().context("--seconds")?;
