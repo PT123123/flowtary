@@ -55,3 +55,6 @@ tools/slint_poc/*.exe
 tools/slint_poc/*.zip
 tools/slint_poc/*.dll
 src/slint_ui/*.dll
+
+# 本机调试截图，不入库
+/det_toast.png
